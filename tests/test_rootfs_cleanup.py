@@ -1,4 +1,7 @@
+import gzip
+import lzma
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -6,6 +9,135 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/rootfs-cleanup.py"
+sys.path.insert(0, str(SCRIPT.parent))
+from rootfs_boot import BootError, audit_image, read_image
+
+
+def cpio(members, crc=False):
+    """Minimal byte-exact newc/crc fixture; never extracts archive members."""
+    result = bytearray()
+    all_members = list(members) + [("TRAILER!!!", 0, b"", 1)]
+    for ino, (name, mode, data, links) in enumerate(all_members, 1):
+        raw = name.encode() + b"\0"
+        fields = (ino, mode, 0, 0, links, 0, len(data), 0, 0, 0, 0, len(raw),
+                  (sum(data) & 0xffffffff) if crc else 0)
+        result.extend((b"070702" if crc else b"070701")
+                      + "".join("%08x" % n for n in fields).encode() + raw)
+        result.extend(b"\0" * (-len(result) % 4))
+        result.extend(data)
+        result.extend(b"\0" * (-len(result) % 4))
+    result.extend(b"\0" * (-len(result) % 512))
+    return bytes(result)
+
+
+def file_member(name, data, links=1):
+    return name, stat.S_IFREG | 0o644, data, links
+
+
+def dir_member(name):
+    return name, stat.S_IFDIR | 0o755, b"", 2
+
+
+def link_member(name, target):
+    return name, stat.S_IFLNK | 0o777, target, 1
+
+
+def dracut_members():
+    return [dir_member("."), file_member("usr/lib/dracut/modules.txt", b"base\nnetwork\nnfs\nnbd\n"),
+            link_member("init", b"/usr/lib/systemd/systemd"),
+            file_member("etc/machine-id", b""), file_member("etc/cmdline.d/base.conf", b"ro\n"),
+            file_member("etc/systemd/network/zzzz-dracut-default.network.d/10-explicit-ip.conf",
+                        b"[Link]\nUnmanaged=yes\n")]
+
+
+def early_cpio():
+    return cpio([dir_member("."), file_member("early_cpio", b"1\n"),
+                 dir_member("kernel"), dir_member("kernel/x86"),
+                 dir_member("kernel/x86/microcode"),
+                 file_member("kernel/x86/microcode/GenuineIntel.bin", b"\x01\x02")])
+
+
+class BootReaderTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "initrd"
+
+    def audit(self, image, root_files=None):
+        self.path.write_bytes(image)
+        return audit_image(self.path, (root_files or {}).get, b"canonical hosts\n")
+
+    def test_boot_reader_supported_formats(self):
+        raw = cpio(dracut_members())
+        zstd = subprocess.run(["/usr/bin/zstd", "-q", "-c"], input=raw,
+                              stdout=subprocess.PIPE, check=True).stdout
+        for image in (raw, cpio(dracut_members(), crc=True), gzip.compress(raw),
+                      lzma.compress(raw), zstd, early_cpio() + zstd,
+                      early_cpio() + raw):
+            with self.subTest(magic=image[:6]):
+                self.assertEqual(self.audit(image), len(dracut_members()))
+
+    def test_boot_reader_identity_and_policy(self):
+        iqn = b"InitiatorName=iqn.2025-01.net.home:native\n"
+        root_files = {"etc/iscsi/initiatorname.iscsi": iqn}
+        for name in ("etc/initiatorname.iscsi", "etc/iscsi/initiatorname.iscsi"):
+            self.assertGreater(self.audit(cpio(dracut_members() + [file_member(name, iqn)]), root_files), 0)
+            with self.assertRaisesRegex(BootError, "IQN differs"):
+                self.audit(cpio(dracut_members() + [file_member(name, iqn + b"# foreign\n")]), root_files)
+            with self.assertRaisesRegex(BootError, "IQN differs"):
+                self.audit(cpio(dracut_members() + [file_member(name, iqn)]))
+        cases = [
+            ("etc/hostname", b"builder\n", "nonempty startup identity"),
+            ("etc/resolv.conf", b"nameserver 192.0.2.2\n", "nonempty startup identity"),
+            ("etc/hosts", b"192.0.2.2 builder\n", "unexpected startup hosts"),
+            ("etc/cmdline.d/99-host.conf", b"root=nbd:192.0.2.2:ROOTFS\n", "embedded boot arguments"),
+            ("etc/cmdline.d/99-host.conf", b"rd.iscsi.password=secret\n", "embedded boot arguments"),
+            ("etc/fstab", b"UUID=fixture / xfs defaults 0 0\n", "nonempty startup identity"),
+            ("etc/shadow", b"root:$6$secret:0:0:99999:7:::\n", "usable credential"),
+            ("etc/hostid", b"\x00\x01", "forbidden startup"),
+            ("etc/nbdtab", b"nbd0 fixture ROOTFS\n", "forbidden startup"),
+            ("etc/ssh/ssh_host_rsa_key", b"private key", "forbidden startup"),
+            ("etc/systemd/network/50-unknown.network", b"[Match]\nName=fixture\n", "unreviewed startup"),
+            ("var/lib/unknown/state", b"instance", "unreviewed startup"),
+        ]
+        for name, content, error in cases:
+            with self.subTest(name=name), self.assertRaisesRegex(BootError, error):
+                self.audit(cpio(dracut_members() + [file_member(name, content)]))
+        with self.assertRaisesRegex(BootError, "nonempty startup identity"):
+            self.audit(cpio([m for m in dracut_members() if m[0] != "etc/machine-id"]
+                            + [file_member("etc/machine-id", b"abcd\n")]))
+
+    def test_boot_reader_rejects_unsafe_archives(self):
+        raw = cpio(dracut_members())
+        cases = [
+            (b"not an image", "unsupported initramfs compression"),
+            (raw[:200], "truncated CPIO"),
+            (raw + raw, "additional CPIO"),
+            (gzip.compress(raw + raw), "additional CPIO"),
+            (gzip.compress(raw)[:-8], "decompression failed"),
+            (cpio([file_member("init", b"fake")]), "unrecognized startup artifact"),
+            (cpio(dracut_members() + [file_member("etc/machine-id", b"")]), "duplicate CPIO"),
+            (cpio(dracut_members() + [file_member("../escape", b"x")]), "unsafe CPIO path"),
+            (cpio(dracut_members() + [link_member("etc", b"/outside")]), "non-directory CPIO ancestor"),
+            (cpio(dracut_members() + [file_member("etc/hostname", b"", links=2)]), "single-link"),
+            (cpio(dracut_members() + [file_member("usr/lib/dracut/hostonly-files", b"")]), "host-specific"),
+            (cpio(dracut_members() + [file_member("usr/lib/dracut/squash.img", b"opaque")]), "opaque"),
+            (cpio([file_member("early_cpio", b"1\n"), file_member("etc/hostname", b"host")]) + raw,
+             "unreviewed early CPIO"),
+        ]
+        for image, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(BootError, error):
+                self.audit(image)
+
+    def test_boot_reader_does_not_modify_image(self):
+        raw = gzip.compress(cpio(dracut_members()))
+        self.path.write_bytes(raw)
+        before = self.path.stat()
+        self.assertGreater(audit_image(self.path, {}.get, b"canonical hosts\n"), 0)
+        after = self.path.stat()
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual((before.st_mode, before.st_size, before.st_mtime_ns),
+                         (after.st_mode, after.st_size, after.st_mtime_ns))
 
 
 @unittest.skipUnless(os.geteuid() == 0, "requires root for ownership checks")
@@ -107,16 +239,17 @@ class CleanupTest(unittest.TestCase):
 
     def test_pre_boot_defers_but_does_not_approve_existing_images(self):
         image = self.put("boot/initrd.img-test", "intermediate image\n")
+        (self.root / "usr/lib/modules/test").mkdir(parents=True)
+        self.put("boot/vmlinuz-test", "kernel")
         for stage in ("t1-pre-boot", "t1-pre-boot"):
             result = self.execute(stage)
             self.assertIn("[DEFER]", result.stdout)
             self.assertEqual(image.read_text(), "intermediate image\n")
-        # The common image reader is not implemented yet. No final stage
-        # may approve an image, including the new post-boot entry point.
+        # An unrecognized image is never approved by a final stage.
         for stage in ("t1", "t1-post-boot", "t2", "verify"):
             with self.subTest(stage=stage):
                 result = self.execute(stage, 95)
-                self.assertIn("startup artifact requires image-specific inspection", result.stderr)
+                self.assertIn("unsupported initramfs compression", result.stderr)
                 self.assertEqual(image.read_text(), "intermediate image\n")
 
     def test_missing_or_mismatched_authorization(self):
@@ -408,6 +541,46 @@ class CleanupTest(unittest.TestCase):
                     cleaner = module.Cleanup(str(self.root), stage)
                     with self.assertRaisesRegex(module.Invalid, "mounted cleanup path"):
                         cleaner.run()
+
+    def put_boot_image(self, version, image=None):
+        (self.root / "usr/lib/modules" / version).mkdir(parents=True)
+        self.put("boot/vmlinuz-" + version, "kernel")
+        path = self.put("boot/initrd.img-" + version, "")
+        path.write_bytes(image if image is not None else cpio(dracut_members()))
+        return path
+
+    def test_all_kernel_images_checked_and_read_only(self):
+        (self.root / "lib").symlink_to("usr/lib")
+        a = self.put_boot_image("6.12-a")
+        b = self.put_boot_image("6.12-b", gzip.compress(cpio(dracut_members())))
+        originals = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (a, b)}
+        self.execute("t1-pre-boot")
+        result = self.execute("t1-post-boot")
+        for p in (a, b):
+            self.assertIn(p.name + " (dracut,", result.stdout)
+        self.execute("t2")
+        self.execute("verify")
+        for p, original in originals.items():
+            self.assertEqual((p.read_bytes(), p.stat().st_mtime_ns), original)
+        b.write_bytes(cpio(dracut_members() + [file_member("etc/hostname", b"builder\n")]))
+        result = self.execute("verify", 95)
+        self.assertIn("initrd.img-6.12-b", result.stderr)
+        self.assertIn("nonempty startup identity", result.stderr)
+
+    def test_boot_version_coverage_and_unsupported_artifacts(self):
+        self.put_boot_image("6.12-a")
+        (self.root / "usr/lib/modules/6.12-b").mkdir()
+        self.assertIn("version set mismatch", self.execute("t2", 95).stderr)
+        (self.root / "usr/lib/modules/6.12-b").rmdir()
+        self.put("boot/vmlinuz-stale", "stale kernel")
+        self.assertIn("version set mismatch", self.execute("t2", 95).stderr)
+        (self.root / "boot/vmlinuz-stale").unlink()
+        firmware = self.root / "boot/firmware"
+        firmware.mkdir()
+        self.assertIn("image-specific inspection", self.execute("t2", 95).stderr)
+        firmware.rmdir()
+        self.execute("t2")
+        self.execute("verify")
 
     def test_boot_artifact_rejected(self):
         self.put("boot/initrd.img-test", "old IQN")

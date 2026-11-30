@@ -321,6 +321,7 @@ C04.01 不再要求在镜像生成前重置 IQN，T1/T2 均不改写该文件。
 - 清理仅对 recipe 从空目录开始的独占构建树执行；公共模块需要外部 root-owned 构建授权记录，拒绝直接对任意已经部署的 rootfs 发起清理。T2 拒绝全部残余挂载。
 - 已定案文件规则实际执行；hostid、zpool.cache、system.devices、非空 NFS state/etab/rmtab 等待验证对象仍以保守 VERIFY_ONLY 覆盖。发现未知有效网络/凭据/服务配置先阻止发布，不静默删改。当前只认可首个配方已经审查的默认内容，未来应扩充经确认的通用配置规则，而不是为配方制造例外。
 - 当前清理器对 /run 采用外部空目录结构验收；非空未知运行对象失败。APT 原生 clean 后检查下载缓存，构建专用 dpkg 片段内容匹配传入选项才删除，保留持久 APT 片段。
-- 当前无需启动镜像；如果存在 initrd/initramfs 或 firmware，清理器明确拒绝放行，而非假装已实现镜像内审计。完整的 initramfs/firmware 读取器是推广其他五个配方的前置条件。
+- R3 引入 builder 端 `scripts/rootfs_boot.py`，仅支持已识别的 dracut newc/crc CPIO（可含原生 early microcode；主归档为未压缩、gzip、xz 或 zstd）。不落盘展开，不执行目标程序，不跟随归档链接。对镜像及解压长度、条目数、配置长度设上限；拒绝重复/越界路径、截断、额外归档、未知压缩、hostonly/不透明嵌套镜像及未知产物。内核版本与镜像版本集合须一一对应；每个版本均审查。未支持的 initramfs-tools、Raspberry Pi firmware 等仍拒绝。
+- R3 初始规则以现有公共身份规则、已确认的通用网络配置及 dracut 106 原生生成语义为依据。检查 hostname、machine-id、hosts、DNS、设备配置、内嵌参数、认证状态及原生 IQN 字节一致性；对 /etc、/usr/etc、/var、/run、/root、/home、/tmp 下未知非目录对象报告路径并拒绝放行，不以与 rootfs 相同为普遍豁免。此为保守初始审查范围，不是对任意可执行文件、固件或任意字符串的全量秘密扫描。实际 dracut 构建中的合法默认状态待 R4/R5 取证并逐项补充。T1-pre-boot 延迟最终镜像审查，其他阶段仍强制验收。
 - `tests/test_rootfs_cleanup.py` 提供 fixture 回归测试。实际 GitHub Actions 构建、归档检查、部署后 DNS 与运行期 policy-rc.d及适用的实例身份仍须验收；单元测试不能替代实际构建。
 

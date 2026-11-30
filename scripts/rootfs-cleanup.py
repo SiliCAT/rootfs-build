@@ -15,6 +15,8 @@ import stat
 import sys
 import tempfile
 
+from rootfs_boot import BootError, audit_image
+
 HOSTS = b"127.0.0.1       localhost\n::1             localhost ip6-localhost ip6-loopback\nff02::1         ip6-allnodes\nff02::2         ip6-allrouters\n"
 POLICY = b"#!/bin/sh\nexit 101\n"
 FRAGMENT = "etc/dpkg/dpkg.cfg.d/99mmdebstrap"
@@ -483,14 +485,54 @@ class Cleanup:
         self.remove("C09.05", "var/cache/ldconfig/aux-cache")
 
     def verify_boot_artifacts(self):
-        # First adopter has no startup images. Do not silently pass an image
-        # before the common boot artifact readers have been implemented.
         boot = self.path("boot")
+        images = {}
+        kernels = set()
         if self.kind(boot) is not None:
             for item in self.entries(boot):
-                require(not item.name.startswith(("initrd", "initramfs")) and item.name != "firmware",
-                        "C04.06 startup artifact requires image-specific inspection")
-        self.log("C04.06", "boot images (none)", "SKIP")
+                if item.name.startswith(("initrd", "initramfs")) or item.name == "firmware":
+                    match = re.fullmatch(r"initrd\.img-([A-Za-z0-9_.+-]+)", item.name)
+                    require(match and match[1] not in (".", ".."),
+                            "C04.06 startup artifact requires image-specific inspection: " + item.name)
+                    self.regular(item)
+                    images[match[1]] = item
+                elif item.name.startswith("vmlinuz-"):
+                    self.regular(item)
+                    kernels.add(item.name[len("vmlinuz-"):])
+        # Debian Trixie merged-/usr: never follow an archive or rootfs symlink
+        # into the builder. Accept only the distribution's /lib alias.
+        lib = self.path("lib")
+        if self.kind(lib) == "link":
+            require(os.readlink(lib) in ("usr/lib", "/usr/lib"), "C04.06 unexpected /lib alias")
+            modules = self.path("usr/lib/modules")
+        elif self.kind(lib) == "dir":
+            modules = self.path("lib/modules")
+        else:
+            modules = self.path("usr/lib/modules")
+        versions = set()
+        if self.kind(modules) is not None:
+            for entry in self.entries(modules):
+                require(self.kind(entry) == "dir", "C04.06 unreviewed kernel module entry: " + entry.name)
+                versions.add(entry.name)
+        require(set(images) == versions == kernels, "C04.06 kernel/initramfs version set mismatch")
+        if not images:
+            self.log("C04.06", "boot images (none)", "SKIP")
+            return
+
+        def root_data(name):
+            p = self.path(name)
+            if self.kind(p) is None:
+                return None
+            return self.data(p)
+
+        for version, image in sorted(images.items()):
+            kernel = self.path("boot/vmlinuz-" + version)
+            require(self.regular(kernel).st_size > 0, "C04.06 empty kernel: " + version)
+            try:
+                count = audit_image(image, root_data, HOSTS)
+            except (BootError, OSError, UnicodeError) as exc:
+                raise Invalid("C04.06 " + image.name + ": " + str(exc)) from exc
+            self.log("C04.06", image.name + " (dracut, %d members)" % count, "OK")
 
     def run(self):
         # Check package integrity and the declared required packages before any
@@ -508,7 +550,7 @@ class Cleanup:
 
         # t1-post-boot deliberately re-runs the pre-boot rules to converge any
         # regenerated file state. The old t1 and offline paths retain the same
-        # C01-C09 ordering and the same final image rejection until R3.
+        # C01-C09 ordering and the same mandatory final image inspection.
         self.service_state()
         self.subordinate_ids()
         self.package_cleanup()
