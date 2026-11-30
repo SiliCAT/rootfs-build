@@ -2,8 +2,9 @@
 """Common Trixie rootfs cleanup, builder-side only (C01-C09).
 
 The caller owns an exclusive build directory. T1 follows package operations;
-T2 follows mmdebstrap unmount/reaping. Verify is read-only. Unreviewed states
-fail closed rather than being silently discarded. No target code is executed.
+T1 may be split around the recipe's final startup image generation. T2 follows
+mmdebstrap unmount/reaping. Verify is read-only. Unreviewed states fail closed
+rather than being silently discarded. No target code is executed.
 """
 import argparse
 import os
@@ -17,6 +18,9 @@ import tempfile
 HOSTS = b"127.0.0.1       localhost\n::1             localhost ip6-localhost ip6-loopback\nff02::1         ip6-allnodes\nff02::2         ip6-allrouters\n"
 POLICY = b"#!/bin/sh\nexit 101\n"
 FRAGMENT = "etc/dpkg/dpkg.cfg.d/99mmdebstrap"
+T1_STAGES = ("t1", "t1-pre-boot", "t1-post-boot")
+OFFLINE_STAGES = ("t2", "verify")
+STAGES = T1_STAGES + OFFLINE_STAGES
 HISTORY = (".bash_history", ".sh_history", ".python_history", ".lesshst", ".viminfo")
 
 
@@ -49,7 +53,10 @@ class Cleanup:
         require(self.root == supplied and self.root != Path("/") and self.root.is_dir(),
                 "root must be a real canonical directory other than /")
         require(os.geteuid() == 0, "root privileges required")
+        require(stage in STAGES, "unknown cleanup stage")
         self.stage = stage
+        self.inside_mmdebstrap = stage in T1_STAGES
+        self.offline_stage = stage in OFFLINE_STAGES
         self.check = stage == "verify"
         if not self.check:
             # The recipe issues this record only after checking its empty
@@ -68,7 +75,7 @@ class Cleanup:
         self.options = list(options)
         self.required = list(required)
         self.mounts = mountpoints()
-        self.guard(self.root, stage != "t1")
+        self.guard(self.root, self.offline_stage)
         for name in ("etc", "usr", "var"):
             require(self.kind(self.path(name)) == "dir", "missing rootfs directory: " + name)
 
@@ -285,8 +292,7 @@ class Cleanup:
                          and b"\x00" not in data), "unknown binary/compressed log: " + rel)
                 self.reset("C09.03", rel)
 
-    def run(self):
-        packages = self.package_state()
+    def identity_and_storage(self):
         # C01
         for name in ("etc/hostname", "etc/machine-id"):
             self.reset("C01", name, mode=0o644, required=True)
@@ -365,13 +371,16 @@ class Cleanup:
             self.absent("C05", name)
         for name in ("etc/lvm/backup", "etc/lvm/archive"):
             self.empty_dir("C05.03", name)
-        if self.stage != "t1":
+        if self.offline_stage:
             self.empty_dir("C05.04", "run/lvm")
         self.inspect_file("C05.05", "etc/mdadm/mdadm.conf", lambda lines: all(
             re.fullmatch(r"(HOMEHOST\s+<system>|MAILADDR\s+root|DEVICE\s+partitions\s+containers)", s) for s in lines))
         for name in ("etc/fstab", "etc/crypttab"):
             self.inspect_file("C05.06/07", name, lambda lines: not lines)
 
+        return homes
+
+    def service_state(self):
         # C06: NFS directory structure/ownership remains.
         self.remove("C06.01", "var/lib/incus", True)
         self.inspect_tree("C06.02", "var/lib/ceph")
@@ -389,6 +398,7 @@ class Cleanup:
         self.remove("C06.07", "var/log/journal", True)
         self.remove("C06.08", "var/lib/systemd/timesync/clock")
 
+    def subordinate_ids(self):
         # C07
         for name in ("etc/subuid", "etc/subgid", "etc/subuid-", "etc/subgid-"):
             p = self.path(name)
@@ -400,6 +410,7 @@ class Cleanup:
                                 if line.split(b":", 1)[0] != b"root")
             self.reset("C07.01", name, filtered)
 
+    def package_cleanup(self):
         # C08: package actions already completed by T1.
         p = self.path("var/cache/apt/archives")
         if self.kind(p) is not None:
@@ -419,17 +430,18 @@ class Cleanup:
         else:
             self.log("C08.07", FRAGMENT, "SKIP")
         self.remove("C08.08", "etc/build-meta")
-        if self.stage != "t1":
+        if self.offline_stage:
             p = self.path("usr/sbin/policy-rc.d")
             if self.kind(p) is not None:
                 require(self.data(p) == POLICY, "C08.09 foreign policy-rc.d")
             self.remove("C08.09", "usr/sbin/policy-rc.d")
             self.absent("C08.07", "etc/apt/apt.conf.d/00mmdebstrap")
 
+    def runtime_cleanup(self, homes):
         # C09
         for name in ("tmp", "var/tmp", "var/crash"):
             self.empty_dir("C09.01/06", name)
-        if self.stage != "t1":
+        if self.offline_stage:
             self.inspect_tree("C09.02", "run")
         self.logs("var/log")
         for home in homes:
@@ -438,6 +450,7 @@ class Cleanup:
             self.inspect_tree("C09.07", home + "/.cache")
         self.remove("C09.05", "var/cache/ldconfig/aux-cache")
 
+    def verify_boot_artifacts(self):
         # First adopter has no startup images. Do not silently pass an image
         # before the common boot artifact readers have been implemented.
         boot = self.path("boot")
@@ -447,10 +460,33 @@ class Cleanup:
                         "C04.06 startup artifact requires image-specific inspection")
         self.log("C04.06", "boot images (none)", "SKIP")
 
+    def run(self):
+        # Check package integrity and the declared required packages before any
+        # mutation, including the pre-boot stage.
+        self.package_state()
+        homes = self.identity_and_storage()
+        if self.stage == "t1-pre-boot":
+            self.subordinate_ids()
+            # Existing package-generated images are intermediate products here.
+            # The recipe must regenerate them; this is not an image approval.
+            # Keep package fragments, policy-rc.d, logs and temp state until the
+            # remaining build business has completed. No publication is allowed.
+            self.log("C04.06", "boot images (final inspection pending)", "DEFER")
+            return
+
+        # t1-post-boot deliberately re-runs the pre-boot rules to converge any
+        # regenerated file state. The old t1 and offline paths retain the same
+        # C01-C09 ordering and the same final image rejection until R3.
+        self.service_state()
+        self.subordinate_ids()
+        self.package_cleanup()
+        self.runtime_cleanup(homes)
+        self.verify_boot_artifacts()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("t1", "t2", "verify"))
+    parser.add_argument("stage", choices=STAGES)
     parser.add_argument("root")
     args = parser.parse_args()
     try:
@@ -460,7 +496,10 @@ def main():
     except (Invalid, OSError, UnicodeError, ValueError) as exc:
         print("[CLEAN][ERR] " + str(exc), file=sys.stderr)
         return 95
-    print("[CLEAN][%s][OK] C01-C09 finished" % args.stage.upper())
+    if args.stage == "t1-pre-boot":
+        print("[CLEAN][T1-PRE-BOOT][OK] pre-boot rules finished; final cleanup and image inspection pending")
+    else:
+        print("[CLEAN][%s][OK] C01-C09 finished" % args.stage.upper())
     return 0
 
 
