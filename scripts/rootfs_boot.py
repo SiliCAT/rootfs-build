@@ -406,6 +406,44 @@ def audit_account_backup(name, entry, entries, modules, root_data):
     return len(rows)
 
 
+def audit_gshadow(entry, entries, modules, root_data):
+    """C04.06-E09: locked native group credentials, no membership grants."""
+    check("systemd-sysusers" in modules, "gshadow native module missing")
+    check("etc/group" in entries, "gshadow current group database missing")
+    root = root_data("etc/group")
+    check(root is not None, "gshadow root group database missing")
+    current = regular(entries["etc/group"]).split(b"\n")
+    original = root.split(b"\n")
+    rows = regular(entry).split(b"\n")
+    if rows[-1] == b"":
+        rows.pop()
+    check(bool(rows), "gshadow empty")
+    seen = set()
+    for number, row in enumerate(rows, 1):
+        where = "gshadow line %d: " % number
+        fields = row.split(b":")
+        check(len(fields) == 4 and all(32 <= ch <= 126 for ch in row),
+              where + "malformed record")
+        name, password, admins, members = fields
+        check(re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_.-]*\$?", name)
+              and name not in seen, where + "malformed or duplicate group")
+        seen.add(name)
+        check(re.fullmatch(rb"[!*]+", password), where + "unreviewed credential field")
+        check(not admins and not members, where + "unreviewed group grants")
+        for database in (current, original):
+            matches = [r.split(b":") for r in database if r.split(b":", 1)[0] == name]
+            check(len(matches) == 1 and len(matches[0]) == 4,
+                  where + "missing or ambiguous group source")
+            group = matches[0]
+            check(group[1] == b"x" and not group[3]
+                  and re.fullmatch(rb"(?:0|[1-9][0-9]{0,4})", group[2]),
+                  where + "unreviewed group source")
+            gid = int(group[2])
+            check((gid <= 999 or gid == 65534) and ((gid == 0) == (name == b"root")),
+                  where + "unreviewed group identity")
+    return len(rows)
+
+
 def audit_native(name, entry, entries, modules, native, report):
     """Explicit native objects found in E04, not an exemption for their parent."""
     def accepted(rule, detail):
@@ -427,6 +465,9 @@ def audit_native(name, entry, entries, modules, native, report):
     def dracut_path(directory, filename):
         return "usr/lib/dracut/modules.d/" + directory + "/" + filename
 
+    if name == "etc/gshadow":
+        count = audit_gshadow(entry, entries, modules, native.root_data)
+        return accepted("C04.06-E09", "locked native group credentials; %d safe rows" % count)
     if name in ("etc/passwd-", "etc/group-"):
         count = audit_account_backup(name, entry, entries, modules, native.root_data)
         return accepted("C04.06-E08", "native pre-sysusers backup; %d exact safe rows" % count)

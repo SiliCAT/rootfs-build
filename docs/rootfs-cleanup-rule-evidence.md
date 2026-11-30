@@ -220,6 +220,12 @@ E05 实际日志记录 systemd-sysusers 创建 root 和多个 Debian 系统账�
 
 其余 passwd/group/gshadow 与 ld.so.cache 尚未形成充分判据，保持未知拒绝。原生账户生成需查明 Debian basic.conf 等软件包定义与动态 UID/GID、账户及成员关系；动态链接缓存由 dracut-init.sh build_ld_cache 调用 ldconfig -r 镜像根生成，需要独立格式和镜像内路径核验，不认可仅凭魔数或大小。E06 先验证两条明确备份规则，不改变配方或任何已有安全规则。
 
-## 15. 维护约定
+## 15. R5 E06 实物结果与 E07 gshadow 条件式规则
+
+[Run 46535727708](https://github.com/SiliCAT/rootfs-build/actions/runs/46535727708)，dc2d2b69031ebb363c3c9ccd1a5958ce481f5bbf，两个 job 共 2544 行。186 tests / OK (11.382s)。E08 实物通过：group- 4 行、passwd- 1 行；T1-POST-BOOT 仍拒绝 4 项，4 reported、0 omitted：group、gshadow、ld.so.cache、passwd。未通过最终验收。
+
+C04.06-E09：核对 [systemd v257 sysusers.c](https://github.com/systemd/systemd/blob/v257/src/sysusers/sysusers.c#L835-L907)，新 gshadow 记录使用 PASSWORD_LOCKED_AND_INVALID，旧记录可保留，成员由独立机制处理。因此仅接受精确路径、普通单链接、systemd-sysusers 模块、合法唯一四字段记录、非空纯 !/* 锁定标记、无管理员及成员授予。每个组必须在镜像 group 与正式 rootfs group 中各有唯一合法系统组记录、x 占位、无成员、仅 root 可为 GID 0；动态 GID 不要求相等。当前 group 仍独立拒绝，故该判据不能使未知组整体通过。不输出正文或凭据。新增正反例测试，预计 187 项。实际 E07 待验证；若存在原生成员或源组缺失，继续取证而非放宽。passwd/group/cache 继续拒绝。
+
+## 16. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。

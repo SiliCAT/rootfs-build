@@ -326,6 +326,36 @@ class BootReaderTest(unittest.TestCase):
             self.audit(cpio(members), dict(root, **{name: modified}))
         self.assertNotIn("SECRET-FIXTURE", str(exc.exception))
 
+    def test_native_gshadow_requires_locked_credentials_and_no_grants(self):
+        base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))
+        group = b"root:x:0:\ndaemon:x:1:\n"
+        base.append(file_member("etc/group", group))
+        root = {"etc/group": group}
+        good = b"daemon:!*::\n"
+        reports = []
+        with self.assertRaises(BootAuditError) as exc:
+            self.audit(cpio(base + [file_member("etc/gshadow", good)]), root,
+                       lambda rule, detail: reports.append(rule))
+        self.assertEqual(exc.exception.total, 1)
+        self.assertEqual(reports, ["C04.06-E09"])
+        for bad in (b"daemon:SECRET-FIXTURE::\n", b"daemon:::\n",
+                    b"daemon:!:root:\n", b"daemon:!::root\n", good + good,
+                    b"unknown:!::\n"):
+            with self.subTest():
+                with self.assertRaises(BootAuditError) as exc:
+                    self.audit(cpio(base + [file_member("etc/gshadow", bad)]), root)
+                self.assertEqual(exc.exception.total, 2)
+                self.assertNotIn("SECRET-FIXTURE", str(exc.exception) + "\n".join(exc.exception.findings))
+        for source in ({}, {"etc/group": b"daemon:x:1000:\n"},
+                       {"etc/group": b"daemon:x:1:root\n"}, {"etc/group": group + group}):
+            with self.assertRaises(BootAuditError) as exc:
+                self.audit(cpio(base + [file_member("etc/gshadow", good)]), source)
+            self.assertEqual(exc.exception.total, 2)
+        with self.assertRaises(BootAuditError) as exc:
+            self.audit(cpio(base + [link_member("etc/gshadow", b"/etc/group")]), root)
+        self.assertEqual(exc.exception.total, 2)
+
     def test_native_account_backups_are_scoped_and_credential_free(self):
         base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
         base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd\nsystemd-sysusers\n"))
