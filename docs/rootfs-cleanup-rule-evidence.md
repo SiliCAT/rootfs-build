@@ -184,6 +184,21 @@ R5 E03 build.log 1182 行：
 
 新增测试：`test_batch_member_findings_and_independent_positive_evidence`、`test_batch_finding_limit_never_approves_image`、`test_batch_rejections_across_kernel_images`。覆盖多个政策失败、后续正向证据、非 UTF-8、脱敏、结构 fail-fast、数量上限、多镜像及所有最终阶段拒绝、镜像不修改。预期全项目 183 项测试，待真实工作流验证。E04 首轮集中采集完整的已审查范围问题清单，再按对象语义分组进行源码调查，不凭类型/长度直接放行。
 
-## 13. 维护约定
+## 13. R5 E04 实际批量结果与 E05 集中修订
+
+Run [46514870327](https://github.com/SiliCAT/rootfs-build/actions/runs/46514870327)，commit 130245d，直接读取 job 142187712741 的 2351 行日志。183 tests / OK（9.067s）；dracut 106-6，E01/E02 单项 OK；最终 59 issue(s), 59 reported, 0 omitted，仍拒绝发布。20 个 hook、4 个 udev 规则、1 个 network 文件、15 个单元链接、3 个其他链接、3 个空占位、1 个目录配置、6 个配置文件、5 个账户数据库、1 个 ld.so.cache，共 59。分类按实际路径，不是按配方建立例外。
+
+### E03/E04/E05/E06/E07 条件式判据
+
+- E03：上游 [95iscsi/module-setup.sh 106](https://github.com/dracut-ng/dracut/blob/106/modules.d/95iscsi/module-setup.sh#L283-L285) 明确为 Fedora 34 iscsid 非空 nodes 目录需求创建空 .dracut。E04 实际 regular/0/1。仅精确路径、空文件、单链接、iscsi 模块通过，其他 nodes 仍拒绝。
+- E04：上游 [inst_hook 106](https://github.com/dracut-ng/dracut/blob/106/dracut-init.sh#L551) 将源脚本按 hook 类型及优先级复制到 var/lib/dracut/hooks；各 module-setup.sh 给出注册关系，udev/network 也有明确 inst_rules/inst_simple 来源。Debian [dracut-core 文件清单](https://packages.debian.org/trixie/amd64/dracut-core/filelist)、[dracut-network 文件清单](https://packages.debian.org/trixie/all/dracut-network/filelist) 提供实际包路径，包括 Debian 额外 90overlay-root。实现 HOOK_SOURCES/DRACUT_FILES 仅覆盖实际观察到的明确路径、模块、源包、源文件。要求镜像字节、目标 rootfs 源文件、已安装包 md5sums 三方一致；不认可任意 hook、规则或任意包文件。MD5 是本地一致性核对，不是独立密码学可信根。若源包版本/路径/生成变换改变，重新调查。
+- E05：systemd-sysusers 账户锁文件、[99fs-lib/module-setup.sh](https://github.com/dracut-ng/dracut/blob/106/modules.d/99fs-lib/module-setup.sh) 的空 fstab 供 fsck 使用。两者实物 regular/0/1。仅固定路径、相应模块、零字节通过。
+- E06：上游 [98dracut-systemd](https://github.com/dracut-ng/dracut/blob/106/modules.d/98dracut-systemd/module-setup.sh)、[01systemd-networkd](https://github.com/dracut-ng/dracut/blob/106/modules.d/01systemd-networkd/module-setup.sh)、95iscsi 中 systemctl enable/add-wants 生成链接；固定 link→unit 对应关系，模块存在，镜像目标为普通单链接且与已安装包原始单元一致。conf.d/systemd.conf 由 dracut.sh 生成四个标准目录（E04 169B），只接受精确原文。initrd-release/os-release 固定相对链接与镜像内普通目标；不据此审查整个 release 内容。awk alternative 只接受已知 mawk/gawk 相对链接并校验镜像内包原生目标，拒绝其他链接。未认可任意 wants 目录或任意 unit。
+- E07：NFS idmapd、iSCSI iscsid、NSS、ld.so.conf 三项配置来源明确（95nfs/95iscsi/00systemd、dracut-init build_ld_cache；Debian nfs-common/libc-bin/libc6/open-iscsi 文件清单）。仅固定路径、对应模块、原始包 template/md5sums 或 dpkg Conffiles 记录与 rootfs 和镜像一致时通过。不能以 rootfs 同内容作为普遍豁免，定制配置需独立评估。不改写任何配置。
+- 以上均为 E05 条件式判据，待真实匹配。剩余 passwd/group/gshadow 及其备份（5 项）与 ld.so.cache（1 项）仍未知拒绝；生成机制独立，需要更完整的账户与缓存结构审查，不做简单匹配或目录豁免。
+
+实现 rootfs_boot.py:NativePackageFiles/audit_native；新增两项测试 test_native_package_objects_are_exact_and_scoped / test_native_config_requires_package_and_root_bytes，覆盖来源篡改、未知路径、空占位异常、模块缺失、链接错误、目标内容错误、conffile 修改及错误消息不泄露。预计 185 项测试，真实 E05 待验证。
+
+## 14. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。

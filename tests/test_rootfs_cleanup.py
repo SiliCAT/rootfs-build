@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import lzma
 import os
 import stat
@@ -264,6 +265,66 @@ class BootReaderTest(unittest.TestCase):
         self.assertEqual(result.exception.total, MAX_FINDINGS + 3)
         self.assertEqual(len(result.exception.findings), MAX_FINDINGS)
         self.assertIn("unknown-0000", result.exception.findings[0])
+
+    def test_native_package_objects_are_exact_and_scoped(self):
+        base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        base.append(file_member("usr/lib/dracut/modules.txt", b"base\niscsi\nnbd\nsystemd\nsystemd-networkd\nfs-lib\nsystemd-sysusers\ndracut-systemd\n"))
+        src = "usr/lib/dracut/modules.d/95nbd/parse-nbdroot.sh"
+        hook = "var/lib/dracut/hooks/cmdline/90-parse-nbdroot.sh"
+        unit = "usr/lib/systemd/system/systemd-networkd.service"
+        link = "etc/systemd/system/multi-user.target.wants/systemd-networkd.service"
+        native = b"native fixture\n"
+        unitdata = b"[Service]\nExecStart=/usr/lib/systemd/systemd-networkd\n"
+        def md5line(path, data):
+            return hashlib.md5(data, usedforsecurity=False).hexdigest().encode() + b"  " + path.encode() + b"\n"
+        root = {src: native, unit: unitdata,
+                "var/lib/dpkg/status": b"Package: dracut-network\nStatus: install ok installed\nArchitecture: all\n\nPackage: systemd\nStatus: install ok installed\nArchitecture: amd64\n",
+                "var/lib/dpkg/info/dracut-network.md5sums": md5line(src, native),
+                "var/lib/dpkg/info/systemd.md5sums": md5line(unit, unitdata)}
+        members = base + [file_member(hook, native), file_member(unit, unitdata),
+                          link_member(link, ("/" + unit).encode()),
+                          file_member("var/lib/iscsi/nodes/.dracut", b""),
+                          file_member("etc/.pwd.lock", b""), file_member("etc/fstab.empty", b"")]
+        evidence = []
+        self.audit(cpio(members), root, lambda rule, detail: evidence.append(rule))
+        self.assertEqual(sorted(evidence), sorted(["C04.06-E03", "C04.06-E04", "C04.06-E05",
+                                                   "C04.06-E05", "C04.06-E06"]))
+        for bad in (
+            file_member(hook, b"changed"),
+            file_member("var/lib/iscsi/nodes/.dracut", b"secret"),
+            link_member(link, b"/etc/unknown.service"),
+            file_member(unit, b"changed unit"),
+            file_member("var/lib/dracut/hooks/cmdline/91-parse-nbdroot.sh", native),
+            file_member("var/lib/iscsi/nodes/other", b""),
+            file_member("etc/.pwd.lock", b"x"),
+        ):
+            with self.subTest(path=bad[0]):
+                variant = [m for m in members if m[0] != bad[0]] + [bad]
+                with self.assertRaises(BootAuditError):
+                    self.audit(cpio(variant), root)
+        with self.assertRaisesRegex(BootAuditError, "native source differs"):
+            self.audit(cpio(members), dict(root, **{src: b"changed source"}))
+        with self.assertRaisesRegex(BootAuditError, "native module missing"):
+            self.audit(cpio(dracut_members() + [file_member("var/lib/iscsi/nodes/.dracut", b"")]))
+        with self.assertRaisesRegex(BootAuditError, "digest missing"):
+            self.audit(cpio(members), dict(root, **{"var/lib/dpkg/info/dracut-network.md5sums": b""}))
+
+    def test_native_config_requires_package_and_root_bytes(self):
+        name = "etc/iscsi/iscsid.conf"
+        body = b"node.startup = manual\n"
+        digest = hashlib.md5(body, usedforsecurity=False).hexdigest().encode()
+        members = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        members.extend([file_member("usr/lib/dracut/modules.txt", b"base\niscsi\n"),
+                        file_member(name, body)])
+        root = {name: body, "var/lib/dpkg/status":
+                b"Package: open-iscsi\nStatus: install ok installed\nArchitecture: amd64\nConffiles:\n /etc/iscsi/iscsid.conf " + digest + b"\n"}
+        # dpkg's Conffiles field has no space after the colon.
+        self.audit(cpio(members), root)
+        modified = b"node.session.auth.password = SECRET-FIXTURE\n"
+        members[-1] = file_member(name, modified)
+        with self.assertRaises(BootAuditError) as exc:
+            self.audit(cpio(members), dict(root, **{name: modified}))
+        self.assertNotIn("SECRET-FIXTURE", str(exc.exception))
 
     def test_boot_reader_does_not_modify_image(self):
         raw = gzip.compress(cpio(dracut_members()))

@@ -3,6 +3,7 @@
 No extraction, target executables, shell, or host-path resolution of archive
 links. Unknown configuration is evidence for review, not an implicit exception.
 """
+import hashlib
 from pathlib import PurePosixPath
 import re
 import stat
@@ -239,6 +240,211 @@ def audit_shadow(entry, modules, report=None):
         report("C04.06-E02", "etc/shadow (native root unprovisioned marker; all records accepted)")
 
 
+# C04.06-E04: exact source/destination relations observed in R5 E04.
+# Each entry is (dracut module, source directory, package).
+HOOK_SOURCES = {
+    "cleanup/90-cleanup-iscsi.sh": ("iscsi", "95iscsi", "dracut-network"),
+    "cleanup/99-nfsroot-cleanup.sh": ("nfs", "95nfs", "dracut-network"),
+    "cmdline/00-parse-root.sh": ("dracut-systemd", "98dracut-systemd", "dracut-core"),
+    "cmdline/30-parse-lunmask.sh": ("lunmask", "95lunmask", "dracut-core"),
+    "cmdline/30-parse-lvm.sh": ("lvm", "90lvm", "dracut-core"),
+    "cmdline/90-parse-iscsiroot.sh": ("iscsi", "95iscsi", "dracut-network"),
+    "cmdline/90-parse-nbdroot.sh": ("nbd", "95nbd", "dracut-network"),
+    "cmdline/90-parse-nfsroot.sh": ("nfs", "95nfs", "dracut-network"),
+    "cmdline/91-dhcp-root.sh": ("net-lib", "45net-lib", "dracut-network"),
+    "cmdline/95-parse-virtiofs.sh": ("virtiofs", "95virtiofs", "dracut-core"),
+    "cmdline/99-networkd-config.sh": ("systemd-networkd", "01systemd-networkd", "dracut-network"),
+    "initqueue/settled/99-networkd-run.sh": ("systemd-networkd", "01systemd-networkd", "dracut-network"),
+    "initqueue/timeout/99-rootfallback.sh": ("rootfs-block", "95rootfs-block", "dracut-core"),
+    "pre-mount/99-mount-virtiofs.sh": ("virtiofs", "95virtiofs", "dracut-core"),
+    "pre-pivot/10-overlay-mount.sh": ("overlay-root", "90overlay-root", "dracut-core"),
+    "pre-trigger/01-load-modsign-keys.sh": ("modsign", "03modsign", "dracut-core"),
+    "pre-udev/30-dm-pre-udev.sh": ("dm", "90dm", "dracut-core"),
+    "pre-udev/50-ifname-genrules.sh": ("net-lib", "45net-lib", "dracut-network"),
+    "pre-udev/99-nfs-start-rpc.sh": ("nfs", "95nfs", "dracut-network"),
+    "shutdown/25-dm-shutdown.sh": ("dm", "90dm", "dracut-core"),
+}
+DRACUT_FILES = {
+    "etc/udev/rules.d/11-dm.rules": ("dm", "90dm", "11-dm.rules", "dracut-core"),
+    "etc/udev/rules.d/59-persistent-storage.rules": ("rootfs-block", "95rootfs-block", "59-persistent-storage.rules", "dracut-core"),
+    "etc/udev/rules.d/61-persistent-storage.rules": ("rootfs-block", "95rootfs-block", "61-persistent-storage.rules", "dracut-core"),
+    "etc/udev/rules.d/64-lvm.rules": ("lvm", "90lvm", "64-lvm.rules", "dracut-core"),
+    "etc/systemd/network/zzzz-dracut-default.network": ("systemd-networkd", "01systemd-networkd", "99-default.network", "dracut-network"),
+}
+DRACUT_UNITS = (
+    "dracut-cmdline-ask.service", "dracut-cmdline.service", "dracut-initqueue.service",
+    "dracut-mount.service", "dracut-pre-mount.service", "dracut-pre-pivot.service",
+    "dracut-pre-trigger.service", "dracut-pre-udev.service",
+)
+UNIT_LINKS = {
+    "dbus-org.freedesktop.network1.service": ("systemd-networkd", "systemd-networkd.service", "systemd"),
+    "initrd.target.wants/systemd-networkd-wait-online.service": ("systemd-networkd", "systemd-networkd-wait-online.service", "systemd"),
+    "multi-user.target.wants/systemd-networkd.service": ("systemd-networkd", "systemd-networkd.service", "systemd"),
+    "network-online.target.wants/systemd-networkd-wait-online.service": ("systemd-networkd", "systemd-networkd-wait-online.service", "systemd"),
+    "sockets.target.wants/iscsid.socket": ("iscsi", "iscsid.socket", "open-iscsi"),
+    "sockets.target.wants/systemd-networkd.socket": ("systemd-networkd", "systemd-networkd.socket", "systemd"),
+    "sysinit.target.wants/systemd-network-generator.service": ("systemd-networkd", "systemd-network-generator.service", "systemd"),
+}
+UNIT_LINKS.update({"initrd.target.wants/" + unit: ("dracut-systemd", unit, "dracut-core")
+                   for unit in DRACUT_UNITS})
+
+
+class NativePackageFiles:
+    """Check explicitly reviewed source files against installed dpkg metadata.
+
+    Local MD5 metadata is a consistency check, not an independent trust root.
+    No package-owned arbitrary path, modified conffile, or directory exemption.
+    """
+
+    def __init__(self, root_data):
+        self.root_data = root_data
+        self.status = None
+        self.manifests = {}
+
+    def package(self, package):
+        if self.status is None:
+            raw = self.root_data("var/lib/dpkg/status")
+            check(raw is not None, "native package metadata missing")
+            self.status = {}
+            for paragraph in raw.split(b"\n\n"):
+                fields = {}
+                current = None
+                for line in paragraph.splitlines():
+                    if line.startswith((b" ", b"\t")) and current is not None:
+                        fields[current] += b"\n" + line
+                    elif b":" in line:
+                        current, value = line.split(b":", 1)
+                        fields[current] = value.lstrip(b" ")
+                    else:
+                        current = None
+                if fields.get(b"Status") == b"install ok installed":
+                    key = fields.get(b"Package", b"")
+                    self.status.setdefault(key, []).append(fields)
+        matches = self.status.get(package.encode(), [])
+        check(len(matches) == 1, "native source package missing or ambiguous: " + package)
+        return matches[0]
+
+    def source(self, package, path):
+        fields = self.package(package)
+        arch = fields.get(b"Architecture", b"")
+        check(re.fullmatch(rb"[a-z0-9-]+", arch), "invalid native package architecture")
+        if package not in self.manifests:
+            sums = {}
+            stem = "var/lib/dpkg/info/" + package
+            for suffix in (".md5sums", ":" + arch.decode("ascii") + ".md5sums"):
+                raw = self.root_data(stem + suffix)
+                if raw is None:
+                    continue
+                for line in raw.splitlines():
+                    parts = line.split(None, 1)
+                    if len(parts) == 2 and re.fullmatch(rb"[0-9a-f]{32}", parts[0]):
+                        sums.setdefault(parts[1], set()).add(parts[0])
+            for line in fields.get(b"Conffiles", b"").splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0].startswith(b"/") and re.fullmatch(rb"[0-9a-f]{32}", parts[1]):
+                    sums.setdefault(parts[0][1:], set()).add(parts[1])
+            self.manifests[package] = sums
+        expected = self.manifests[package].get(path.encode(), set())
+        check(len(expected) == 1, "native source digest missing or ambiguous: " + package + ":" + path)
+        data = self.root_data(path)
+        check(data is not None and hashlib.md5(data, usedforsecurity=False).hexdigest().encode() in expected,
+              "native source differs from installed package metadata: " + package + ":" + path)
+        return data
+
+
+def audit_native(name, entry, entries, modules, native, report):
+    """Explicit native objects found in E04, not an exemption for their parent."""
+    def accepted(rule, detail):
+        if report is not None:
+            report(rule, name + " (" + detail + ")")
+        return True
+
+    def module(required):
+        check(required in modules, "native module missing: " + required)
+
+    def exact_link(target):
+        check(entry[0] == stat.S_IFLNK and entry[1] == 1 and bytes(entry[2]) == target,
+              "unexpected native link: " + name)
+
+    def package_copy(package, path, target_entry=entry):
+        check(regular(target_entry) == native.source(package, path),
+              "native copy differs from reviewed package source: " + name)
+
+    def dracut_path(directory, filename):
+        return "usr/lib/dracut/modules.d/" + directory + "/" + filename
+
+    if name == "var/lib/iscsi/nodes/.dracut":
+        module("iscsi")
+        check(regular(entry) == b"", "unexpected iSCSI native placeholder")
+        return accepted("C04.06-E03", "empty native iSCSI placeholder; module present")
+    if name in ("etc/.pwd.lock", "etc/fstab.empty"):
+        module("systemd-sysusers" if name == "etc/.pwd.lock" else "fs-lib")
+        check(regular(entry) == b"", "unexpected native empty placeholder: " + name)
+        return accepted("C04.06-E05", "empty native placeholder")
+    hook_prefix = "var/lib/dracut/hooks/"
+    if name.startswith(hook_prefix) and name[len(hook_prefix):] in HOOK_SOURCES:
+        rel = name[len(hook_prefix):]
+        mod, directory, package = HOOK_SOURCES[rel]
+        module(mod)
+        filename = rel.rsplit("/", 1)[1][3:]
+        package_copy(package, dracut_path(directory, filename))
+        return accepted("C04.06-E04", "native hook; package source verified")
+    if name in DRACUT_FILES:
+        mod, directory, filename, package = DRACUT_FILES[name]
+        module(mod)
+        package_copy(package, dracut_path(directory, filename))
+        return accepted("C04.06-E04", "native module file; package source verified")
+    unit_prefix = "etc/systemd/system/"
+    if name.startswith(unit_prefix) and name[len(unit_prefix):] in UNIT_LINKS:
+        mod, unit, package = UNIT_LINKS[name[len(unit_prefix):]]
+        module(mod)
+        target = "usr/lib/systemd/system/" + unit
+        exact_link(("/" + target).encode())
+        check(target in entries, "native unit target missing: " + name)
+        source = dracut_path("98dracut-systemd", unit) if package == "dracut-core" else target
+        package_copy(package, source, entries[target])
+        return accepted("C04.06-E06", "native unit link; package target verified")
+    if name == "etc/conf.d/systemd.conf":
+        module("systemd")
+        expected = (b'systemdutildir="/usr/lib/systemd"\n'
+                    b'systemdsystemunitdir="/usr/lib/systemd/system"\n'
+                    b'systemdsystemconfdir="/etc/systemd/system"\n'
+                    b'systemdnetworkconfdir="/etc/systemd/network"\n')
+        check(regular(entry) == expected, "unexpected native systemd directories")
+        return accepted("C04.06-E06", "exact standard systemd directories")
+    if name in ("etc/initrd-release", "etc/os-release"):
+        module("dracut-systemd")
+        target = b"../usr/lib/initrd-release" if name == "etc/initrd-release" else b"initrd-release"
+        exact_link(target)
+        check("usr/lib/initrd-release" in entries, "native release target missing")
+        regular(entries["usr/lib/initrd-release"])
+        return accepted("C04.06-E06", "exact initrd release link; regular image target")
+    if name == "etc/alternatives/awk":
+        for binary in ("mawk", "gawk"):
+            target = "usr/bin/" + binary
+            if entry[0] == stat.S_IFLNK and entry[1] == 1 and bytes(entry[2]) == ("../../" + target).encode():
+                check(target in entries, "native awk target missing")
+                package_copy(binary, target, entries[target])
+                return accepted("C04.06-E06", "native awk alternative; package target verified")
+        raise BootError("unreviewed awk alternative")
+    copies = {
+        "etc/idmapd.conf": ("nfs", "nfs-common", "usr/share/nfs-common/conffiles/idmapd.conf"),
+        "etc/iscsi/iscsid.conf": ("iscsi", "open-iscsi", "etc/iscsi/iscsid.conf"),
+        "etc/nsswitch.conf": ("systemd", "libc-bin", "usr/share/libc-bin/nsswitch.conf"),
+        "etc/ld.so.conf": ("base", "libc-bin", "etc/ld.so.conf"),
+        "etc/ld.so.conf.d/libc.conf": ("base", "libc-bin", "etc/ld.so.conf.d/libc.conf"),
+        "etc/ld.so.conf.d/x86_64-linux-gnu.conf": ("base", "libc6", "etc/ld.so.conf.d/x86_64-linux-gnu.conf"),
+    }
+    if name in copies:
+        mod, package, path = copies[name]
+        module(mod)
+        package_copy(package, path)
+        # The root copy must independently match the native bytes too.
+        check(regular(entry) == native.root_data(name), "native config differs from rootfs: " + name)
+        return accepted("C04.06-E07", "native configuration; package and rootfs bytes verified")
+    return False
+
+
 def audit_image(path, root_data, hosts, report=None):
     """Audit known identity/configuration namespaces; return inventory count.
 
@@ -282,11 +488,14 @@ def audit_image(path, root_data, hosts, report=None):
     }
     copied = {"etc/services", "etc/rpc", "etc/protocols", "etc/netconfig",
               "etc/modprobe.d/99-nbd-max.conf"}
+    native = NativePackageFiles(root_data)
     findings = []
     total = 0
     for name, entry in sorted(entries.items()):
         try:
             kind, nlink, data = entry
+            if audit_native(name, entry, entries, modules, native, report):
+                continue
             if name in forbidden or name.startswith(("etc/ssh/ssh_host_", "etc/apt/auth.conf.d/",
                                                       "etc/iscsi/nodes/", "var/lib/iscsi/nodes/")) and kind != stat.S_IFDIR:
                 raise BootError("forbidden startup identity/state: " + name)
