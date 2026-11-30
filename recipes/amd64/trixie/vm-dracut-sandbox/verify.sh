@@ -8,12 +8,14 @@ set -euo pipefail
 root=$1
 fail() { printf '[VM-DRACUT-SANDBOX VERIFY][ERR] %s\n' "$1" >&2; exit 95; }
 
-for path in etc/apt/apt.conf.d/90-vm-sandbox-build etc/apt/apt.conf.d/99mmdebstrap \
-    etc/dpkg/dpkg.cfg.d/99mmdebstrap etc/build-meta usr/sbin/policy-rc.d \
-    var/lib/dbus/machine-id var/lib/systemd/random-seed var/log/journal; do
-    [[ ! -e $root/$path && ! -L $root/$path ]] || fail "unexpected build or runtime state: $path"
-done
-[[ -f $root/etc/machine-id && ! -s $root/etc/machine-id ]] || fail 'machine-id must be empty'
+# Common identity, state and boot-image audit; no target code is executed here.
+recipe_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+python3 "$recipe_dir/../../../../scripts/rootfs-cleanup.py" verify "$root"
+
+# This product deliberately delivers no persistent mmdebstrap APT policy.
+# The common layer must allow other recipes to retain their own policy.
+[[ ! -e $root/etc/apt/apt.conf.d/99mmdebstrap && ! -L $root/etc/apt/apt.conf.d/99mmdebstrap ]] ||
+    fail 'unexpected persistent mmdebstrap APT policy'
 
 # Query in one checked operation: an absent optional package is not a query error.
 # These are dpkg format fields, not shell variables.
@@ -143,16 +145,6 @@ for path in usr/share/doc/coreutils/copyright usr/share/man/man1/cat.1.gz \
     usr/share/man/man1/curl.1.gz usr/share/locale/fr/LC_MESSAGES/coreutils.mo; do
     [[ ! -e $root/$path && ! -L $root/$path ]] || fail "package payload was not filtered: $path"
 done
-
-for directory in tmp var/tmp var/lib/apt/lists var/lib/dhcp; do
-    if [[ -d $root/$directory ]]; then
-        entry=$(find "$root/$directory" -mindepth 1 -maxdepth 1 -print -quit)
-        [[ -z $entry ]] || fail "directory is not empty: $directory"
-    fi
-done
-shopt -s nullglob
-host_keys=("$root"/etc/ssh/ssh_host_*)
-(( ${#host_keys[@]} == 0 )) || fail 'SSH host keys remain'
 
 for path in usr/libexec/vm-dracut-preserve-netdev-mac \
     etc/systemd/system/systemd-networkd.service.d/90-vm-dracut-handoff.conf \
