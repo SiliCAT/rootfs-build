@@ -38,7 +38,8 @@ class CleanupTest(unittest.TestCase):
 
     def execute(self, stage, expect=0, **options):
         env = dict(os.environ)
-        for key in ("ROOTFS_BUILD_DPKG_OPTIONS", "ROOTFS_REQUIRED_PACKAGES"):
+        for key in ("ROOTFS_BUILD_DPKG_OPTIONS", "ROOTFS_REQUIRED_PACKAGES",
+                    "ROOTFS_BUILD_APT_CONFIG"):
             env.pop(key, None)
         env["ROOTFS_CLEANUP_LEASE"] = str(self.lease)
         env.update(options)
@@ -236,6 +237,135 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(p.exists())
         self.execute("t1", ROOTFS_BUILD_DPKG_OPTIONS="path-exclude=/usr/share/man/*")
         self.assertFalse(p.exists())
+
+    def test_independent_build_fragment_declarations(self):
+        apt_name = "etc/apt/apt.conf.d/90-rootfs-build"
+        dpkg_name = "etc/dpkg/dpkg.cfg.d/99mmdebstrap"
+        persistent = self.put("etc/apt/apt.conf.d/99mmdebstrap", 'Acquire::Languages "none";\n')
+        other = self.put("etc/apt/apt.conf.d/91-product-policy", 'APT::Install-Suggests "1";\n')
+        preserved = [(p, p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
+                     for p in (persistent, other)]
+        for apt, dpkg in (
+            ('Acquire::Languages "none";\nAPT::Install-Recommends "0";',
+             "path-exclude=/usr/share/doc/*\npath-include=/usr/share/doc/*/copyright"),
+            ('APT::Install-Suggests "0";',
+             "path-exclude=/usr/share/man/*"),
+        ):
+            with self.subTest(apt=apt, dpkg=dpkg):
+                a = self.put(apt_name, apt + "\n")
+                b = self.put(dpkg_name, dpkg + "\n")
+                env = {"ROOTFS_BUILD_APT_CONFIG": apt,
+                       "ROOTFS_BUILD_DPKG_OPTIONS": dpkg}
+                self.execute("t1-pre-boot", **env)
+                self.assertTrue(a.exists())
+                self.assertTrue(b.exists())
+                self.execute("t1-post-boot", **env)
+                self.assertFalse(a.exists())
+                self.assertFalse(b.exists())
+                # Simulate tool restoration between T1 and T2.
+                self.put(apt_name, apt + "\n")
+                self.execute("t2", **env)
+                self.execute("t2", **env)
+                self.execute("verify")
+                self.assertFalse(a.exists())
+                for path, data, mode, mtime in preserved:
+                    self.assertEqual(path.read_bytes(), data)
+                    self.assertEqual(path.stat().st_mode, mode)
+                    self.assertEqual(path.stat().st_mtime_ns, mtime)
+
+    def test_build_fragments_reject_byte_differences(self):
+        for name, key, value in (
+            ("etc/apt/apt.conf.d/90-rootfs-build", "ROOTFS_BUILD_APT_CONFIG",
+             'APT::Install-Recommends "0";'),
+            ("etc/dpkg/dpkg.cfg.d/99mmdebstrap", "ROOTFS_BUILD_DPKG_OPTIONS",
+             "path-exclude=/usr/share/doc/*\npath-exclude=/usr/share/man/*"),
+        ):
+            p = self.root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            for actual in (value, value + "\n\n", "# extra comment\n" + value + "\n",
+                           " " + value + "\n", value.replace("\n", "\r\n") + "\r\n"):
+                with self.subTest(name=name, actual=actual):
+                    p.write_bytes(actual.encode())
+                    result = self.execute("t1", 95, **{key: value})
+                    self.assertIn("C08.07 foreign build fragment", result.stderr)
+                    self.assertEqual(p.read_bytes(), actual.encode())
+            p.write_bytes((value + "\n").encode())
+            self.execute("t1", **{key: value + "\n"})
+            self.assertFalse(p.exists())
+
+    def test_build_fragments_reject_missing_declaration_and_partial_retirement(self):
+        dpkg = self.put("etc/dpkg/dpkg.cfg.d/99mmdebstrap", "path-exclude=/usr/share/man/*\n")
+        apt = self.put("etc/apt/apt.conf.d/90-rootfs-build", 'APT::Install-Suggests "0";\n')
+        env = {"ROOTFS_BUILD_DPKG_OPTIONS": "path-exclude=/usr/share/man/*"}
+        result = self.execute("t1", 95, **env)
+        self.assertIn("undeclared build fragment", result.stderr)
+        self.assertTrue(dpkg.exists())
+        self.assertTrue(apt.exists())
+        result = self.execute("t1", 95, **env, ROOTFS_BUILD_APT_CONFIG='APT::Install-Suggests "1";')
+        self.assertIn("foreign build fragment", result.stderr)
+        self.assertTrue(dpkg.exists())
+        self.assertTrue(apt.exists())
+        self.execute("t1", **env, ROOTFS_BUILD_APT_CONFIG='APT::Install-Suggests "0";')
+        self.assertFalse(dpkg.exists())
+        self.assertFalse(apt.exists())
+
+    def test_build_fragments_reject_unsafe_file_types_and_metadata(self):
+        name = "etc/apt/apt.conf.d/90-rootfs-build"
+        value = 'APT::Install-Suggests "0";'
+        env = {"ROOTFS_BUILD_APT_CONFIG": value}
+        p = self.root / name
+        p.parent.mkdir(parents=True)
+        outside = self.base / "outside"
+        outside.write_text(value + "\n")
+        for kind in ("symlink", "hardlink", "directory", "writable", "foreign-owner"):
+            with self.subTest(kind=kind):
+                if kind == "symlink":
+                    p.symlink_to(outside)
+                elif kind == "hardlink":
+                    os.link(outside, p)
+                elif kind == "directory":
+                    p.mkdir()
+                else:
+                    p.write_text(value + "\n")
+                    if kind == "writable":
+                        p.chmod(0o666)
+                    else:
+                        os.chown(p, 65534, 65534)
+                self.execute("t1", 95, **env)
+                self.assertTrue(os.path.lexists(p))
+                self.assertEqual(outside.read_text(), value + "\n")
+                if kind == "directory":
+                    p.rmdir()
+                else:
+                    p.unlink()
+
+    def test_final_verify_rejects_residual_build_fragments(self):
+        self.execute("t1")
+        self.execute("t2")
+        for name, key, value in (
+            ("etc/apt/apt.conf.d/90-rootfs-build", "ROOTFS_BUILD_APT_CONFIG",
+             'APT::Install-Suggests "0";'),
+            ("etc/dpkg/dpkg.cfg.d/99mmdebstrap", "ROOTFS_BUILD_DPKG_OPTIONS",
+             "path-exclude=/usr/share/man/*"),
+        ):
+            p = self.put(name, value + "\n")
+            for env in ({}, {key: value}):
+                result = self.execute("verify", 95, **env)
+                self.assertIn("residual build fragment", result.stderr)
+                self.assertEqual(p.read_text(), value + "\n")
+            p.unlink()
+        self.execute("verify")
+
+    def test_legacy_build_apt_fragment_not_silently_removed(self):
+        value = 'APT::Install-Suggests "0";'
+        p = self.put("etc/apt/apt.conf.d/90-vm-sandbox-build", value + "\n")
+        for stage in ("t1", "t1-post-boot", "t2"):
+            result = self.execute(stage, 95, ROOTFS_BUILD_APT_CONFIG=value)
+            self.assertIn("90-vm-sandbox-build", result.stderr)
+            self.assertEqual(p.read_text(), value + "\n")
+        p.unlink()
+        self.execute("t2")
+        self.execute("verify")
 
     def test_mount_guard_includes_same_device_bind_mounts(self):
         import importlib.util

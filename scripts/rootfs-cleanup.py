@@ -18,6 +18,8 @@ import tempfile
 HOSTS = b"127.0.0.1       localhost\n::1             localhost ip6-localhost ip6-loopback\nff02::1         ip6-allnodes\nff02::2         ip6-allrouters\n"
 POLICY = b"#!/bin/sh\nexit 101\n"
 FRAGMENT = "etc/dpkg/dpkg.cfg.d/99mmdebstrap"
+APT_FRAGMENT = "etc/apt/apt.conf.d/90-rootfs-build"
+LEGACY_APT_FRAGMENT = "etc/apt/apt.conf.d/90-vm-sandbox-build"
 T1_STAGES = ("t1", "t1-pre-boot", "t1-post-boot")
 OFFLINE_STAGES = ("t2", "verify")
 STAGES = T1_STAGES + OFFLINE_STAGES
@@ -46,7 +48,7 @@ def mountpoints():
 
 
 class Cleanup:
-    def __init__(self, root, stage, options=(), required=()):
+    def __init__(self, root, stage, options="", required=(), apt_config=""):
         supplied = Path(root)
         require(supplied.is_absolute() and ".." not in supplied.parts, "absolute root required")
         self.root = supplied.resolve(strict=True)
@@ -72,7 +74,10 @@ class Cleanup:
                     and stat.S_IMODE(st.st_mode) == 0o600,
                     "invalid build authorization metadata")
             require(lease.read_bytes() == os.fsencode(self.root), "build authorization root mismatch")
-        self.options = list(options)
+        # Recipe-owned literal text, never paths or shell expressions. Empty
+        # declarations mean the corresponding temporary policy is not used.
+        self.options = options
+        self.apt_config = apt_config
         self.required = list(required)
         self.mounts = mountpoints()
         self.guard(self.root, self.offline_stage)
@@ -410,6 +415,38 @@ class Cleanup:
                                 if line.split(b":", 1)[0] != b"root")
             self.reset("C07.01", name, filtered)
 
+    def build_fragment_present(self, name, declared):
+        """Validate an explicitly registered temporary policy before removal."""
+        p = self.path(name)
+        if self.kind(p) is None:
+            self.log("C08.07", name, "SKIP")
+            return False
+        # Final verification never accepts a residual temporary fragment,
+        # even when its contents match the original declaration.
+        require(not self.check, "C08.07 residual build fragment: " + name)
+        require(bool(declared), "C08.07 undeclared build fragment: " + name)
+        metadata = self.regular(p)
+        require(metadata.st_uid == 0 and metadata.st_gid == 0
+                and not (stat.S_IMODE(metadata.st_mode) & 0o022),
+                "C08.07 unsafe build fragment ownership or mode: " + name)
+        expected = declared.encode("utf-8")
+        if not expected.endswith(b"\n"):
+            expected += b"\n"
+        require(self.data(p) == expected, "C08.07 foreign build fragment: " + name)
+        return True
+
+    def retire_build_fragments(self):
+        # Only these fixed paths are eligible. The old recipe-specific name
+        # must be migrated explicitly; it is not another deletion target.
+        self.absent("C08.07", LEGACY_APT_FRAGMENT)
+        fragments = ((FRAGMENT, self.options), (APT_FRAGMENT, self.apt_config))
+        # Validate both before deleting either, retaining the offending
+        # configuration for diagnosis without logging its contents.
+        present = [name for name, declared in fragments
+                   if self.build_fragment_present(name, declared)]
+        for name in present:
+            self.remove("C08.07", name)
+
     def package_cleanup(self):
         # C08: package actions already completed by T1.
         p = self.path("var/cache/apt/archives")
@@ -423,12 +460,7 @@ class Cleanup:
                     raise Invalid("C08 unexpected APT archive entry")
         self.log("C08.01-05", "package status / cache", "OK")
         self.empty_dir("C08.06", "var/lib/apt/lists")
-        p = self.path(FRAGMENT)
-        if self.kind(p) is not None:
-            require(self.options and self.active(p) == self.options, "C08.07 foreign dpkg fragment")
-            self.remove("C08.07", FRAGMENT)
-        else:
-            self.log("C08.07", FRAGMENT, "SKIP")
+        self.retire_build_fragments()
         self.remove("C08.08", "etc/build-meta")
         if self.offline_stage:
             p = self.path("usr/sbin/policy-rc.d")
@@ -491,8 +523,9 @@ def main():
     args = parser.parse_args()
     try:
         Cleanup(args.root, args.stage,
-                os.environ.get("ROOTFS_BUILD_DPKG_OPTIONS", "").splitlines(),
-                os.environ.get("ROOTFS_REQUIRED_PACKAGES", "").split()).run()
+                os.environ.get("ROOTFS_BUILD_DPKG_OPTIONS", ""),
+                os.environ.get("ROOTFS_REQUIRED_PACKAGES", "").split(),
+                os.environ.get("ROOTFS_BUILD_APT_CONFIG", "")).run()
     except (Invalid, OSError, UnicodeError, ValueError) as exc:
         print("[CLEAN][ERR] " + str(exc), file=sys.stderr)
         return 95
