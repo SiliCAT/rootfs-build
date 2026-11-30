@@ -63,9 +63,9 @@ class BootReaderTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "initrd"
 
-    def audit(self, image, root_files=None):
+    def audit(self, image, root_files=None, report=None):
         self.path.write_bytes(image)
-        return audit_image(self.path, (root_files or {}).get, b"canonical hosts\n")
+        return audit_image(self.path, (root_files or {}).get, b"canonical hosts\n", report=report)
 
     def test_boot_reader_supported_formats(self):
         raw = cpio(dracut_members())
@@ -128,6 +128,45 @@ class BootReaderTest(unittest.TestCase):
         for image, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(BootError, error):
                 self.audit(image)
+
+    def test_native_btrfs_preload_evidence(self):
+        name = "etc/cmdline.d/00-btrfs.conf"
+        body = b" rd.driver.pre=btrfs\n"
+        members = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        members.append(file_member("usr/lib/dracut/modules.txt", b"base\nbtrfs\n"))
+        reports = []
+        report = lambda rule, detail: reports.append((rule, detail))
+        self.audit(cpio(members + [file_member(name, body)]), report=report)
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0][0], "C04.06-E01")
+        self.assertIn(name, reports[0][1])
+        self.assertIn("exact native Btrfs pre-load", reports[0][1])
+        # Absence is normal. No positive evidence is logged for an absent file.
+        reports.clear()
+        self.audit(cpio(members), report=report)
+        self.assertEqual(reports, [])
+        # Missing module, unexpected exact content, type or link count fail.
+        for member in (
+            file_member(name, b"rd.driver.pre=btrfs\n"),
+            file_member(name, body + b"root=UUID=fixture\n"),
+            file_member(name, body + b"ip=192.0.2.4\n"),
+            file_member(name, body + b"rd.iscsi.password=SECRET-FIXTURE\n"),
+            file_member(name, b" rd.driver.pre=xfs\n"),
+            file_member(name, body + body),
+            file_member(name, body, links=2),
+            link_member(name, b"/etc/other"),
+            dir_member(name),
+        ):
+            with self.subTest(member=member[0:2]):
+                reports.clear()
+                with self.assertRaises(BootError) as error:
+                    self.audit(cpio(members + [member]), report=report)
+                self.assertNotIn("SECRET-FIXTURE", str(error.exception))
+                self.assertEqual(reports, [])
+        with self.assertRaisesRegex(BootError, "Btrfs module missing"):
+            self.audit(cpio(dracut_members() + [file_member(name, body)]))
+        with self.assertRaisesRegex(BootError, "unreviewed embedded boot arguments"):
+            self.audit(cpio(members + [file_member("etc/cmdline.d/other.conf", body)]))
 
     def test_boot_reader_does_not_modify_image(self):
         raw = gzip.compress(cpio(dracut_members()))

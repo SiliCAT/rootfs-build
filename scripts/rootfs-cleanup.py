@@ -484,7 +484,7 @@ class Cleanup:
             self.inspect_tree("C09.07", home + "/.cache")
         self.remove("C09.05", "var/cache/ldconfig/aux-cache")
 
-    def verify_boot_artifacts(self):
+    def verify_boot_artifacts(self, packages):
         boot = self.path("boot")
         images = {}
         kernels = set()
@@ -525,11 +525,19 @@ class Cleanup:
                 return None
             return self.data(p)
 
+        # Package versions come from the guarded local dpkg status database.
+        # Log only well-formed version strings, not arbitrary package content.
+        for name in ("dracut", "dracut-core", "dracut-network"):
+            version = packages.get(name, "")
+            if re.fullmatch(r"[0-9][A-Za-z0-9.+:~\-]*", version):
+                self.log("C04.06", name + "=" + version, "INFO")
         for version, image in sorted(images.items()):
             kernel = self.path("boot/vmlinuz-" + version)
             require(self.regular(kernel).st_size > 0, "C04.06 empty kernel: " + version)
             try:
-                count = audit_image(image, root_data, HOSTS)
+                count = audit_image(
+                    image, root_data, HOSTS,
+                    report=lambda rule, detail: self.log(rule, image.name + ": " + detail, "OK"))
             except (BootError, OSError, UnicodeError) as exc:
                 raise Invalid("C04.06 " + image.name + ": " + str(exc)) from exc
             self.log("C04.06", image.name + " (dracut, %d members)" % count, "OK")
@@ -537,7 +545,7 @@ class Cleanup:
     def run(self):
         # Check package integrity and the declared required packages before any
         # mutation, including the pre-boot stage.
-        self.package_state()
+        packages = self.package_state()
         homes = self.identity_and_storage()
         if self.stage == "t1-pre-boot":
             self.subordinate_ids()
@@ -555,7 +563,7 @@ class Cleanup:
         self.subordinate_ids()
         self.package_cleanup()
         self.runtime_cleanup(homes)
-        self.verify_boot_artifacts()
+        self.verify_boot_artifacts(packages)
 
 
 def main():

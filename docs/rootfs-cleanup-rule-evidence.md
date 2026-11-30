@@ -32,7 +32,7 @@ R4 E01 依据用户提供的 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut
 
 | ID | 对象 | 状态 |
 |---|---|---|
-| C04.06-E01 | dracut Btrfs 模块生成的内嵌驱动预加载参数 | 候选；源码已查，实际正文待核验 |
+| C04.06-E01 | dracut Btrfs 模块生成的内嵌驱动预加载参数 | 条件式判据已实现，单元测试及实物验收待完成 |
 | C08.07-E01 | APT/DPKG 构建临时片段精确退出 | 已实现；R4 post-boot 实物观察通过，最终验收待完成 |
 | C06.02-E01 | Ceph rbdmap、状态目录 | 既有规则，新增 R4 实物观察 |
 | C06.04-E01 | NFS state 空文件 | 既有规则，新增 R4 实物观察 |
@@ -41,7 +41,7 @@ R4 E01 依据用户提供的 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut
 
 ## 4. C04.06-E01 — dracut 原生 Btrfs 驱动预加载参数
 
-**状态：候选；上游源码依据已查明，尚未获取本次实际文件正文，未修改代码。**
+**状态：R4 E01 时为候选；R5 E02 前置修订已实现基于源码的条件式判据。E01 实际正文仍未知；下一轮必须取得真实匹配日志。**
 
 ### 观察
 
@@ -55,17 +55,26 @@ R4 E01 build.log 892–1007：逐内核执行 dracut，967 行模块列表包含
 
 [dracut 上游 106：90btrfs/module-setup.sh](https://github.com/dracut-ng/dracut/blob/106/modules.d/90btrfs/module-setup.sh) 的 cmdline() 返回前导空格加 `rd.driver.pre=btrfs`，注释说明用于较慢机器的早期驱动加载问题；installkernel() 安装 btrfs 驱动，并将 cmdline() 的输出写入 `etc/cmdline.d/00-btrfs.conf`。这一写入没有 hostonly_cmdline 条件。历史问题：[dracut issue #658](https://github.com/dracutdevs/dracut/issues/658)。Trixie 包清单也列有该模块，但不能仅据包清单确定本次构建的包版本或内容。
 
-由源码推导的预期字节是 `b" rd.driver.pre=btrfs\\n"`（一个前导空格、LF 结尾）。这是提前加载文件系统驱动的通用功能参数，不包含设备 UUID、IP、MAC、根设备、认证或实例身份。不能把“禁止固化实例参数”误解为“禁止所有内嵌参数”；hostonly=no 与 hostonly_cmdline=no 并不意味着所有模块都停止生成通用参数。
+由源码推导的预期字节是 `b" rd.driver.pre=btrfs\n"`（一个前导空格、LF 结尾）。这是提前加载文件系统驱动的通用功能参数，不包含设备 UUID、IP、MAC、根设备、认证或实例身份。不能把“禁止固化实例参数”误解为“禁止所有内嵌参数”；hostonly=no 与 hostonly_cmdline=no 并不意味着所有模块都停止生成通用参数。
 
-### 候选判据（待实物核验与定案）
+### 条件式判据（已实现，待实物验收）
 
 对 dracut 镜像中的精确路径 `etc/cmdline.d/00-btrfs.conf`，要求普通单链接文件，内容只包含经确认的原生 Btrfs 预加载参数；优先按实际源码与实物确定的字节精确比较，并核对 dracut 模块清单存在 btrfs。不存在正常 SKIP；若存在且不符合判据则拒绝发布。不改变镜像，不删除该文件，不为全部 rd.driver.pre 或 cmdline.d 放行，不按配方名特判。未来其他驱动或新路径需要独立证据。
 
-反例：附加 root=、ip=、rd.iscsi.password=；换成未知驱动、未知路径、链接、重复或额外参数；缺失对应模块。回归应包括原生正例和这些反例。现有实现位置 `scripts/rootfs_boot.py:audit_image`，测试位置 `tests/test_rootfs_cleanup.py:BootReaderTest`；尚未写入新判据。
+反例：附加 root=、ip=、rd.iscsi.password=；换成未知驱动、未知路径、链接、重复或额外参数；缺失对应模块。回归应包括原生正例和这些反例。实现位置 `scripts/rootfs_boot.py:audit_image`，新增测试 `tests/test_rootfs_cleanup.py:BootReaderTest.test_native_btrfs_preload_evidence`。仅精确字节匹配（一个前导空格及末尾 LF）、普通单链接且模块清单包含 btrfs 时通过；不接受任意同类路径或其他驱动。成功时由公共清理器记录镜像名、规则 ID 及精确匹配结论；失败不输出原文。
 
 ### 下一步证据
 
-记录实际 dracut-core 包版本；只读取此已知非秘密参数文件，核对字节/参数及模块清单。不能取得原镜像时，在下一次失败构建中用 builder 读取器输出针对该对象的受控判断（不输出未知参数或秘密正文），或在隔离环境复现。核验后才定案并修改代码及正反例测试。版本、模块路径、生成条件或语义变化时重新审查；不把版本号本身作为唯一准入条件。
+E01 ZIP 已重新检查，确实没有镜像或参数正文。Debian Sources 的 Trixie 源包索引列出 dracut 106-6（[版本索引](https://sources.debian.org/src/dracut/)）；本次无法直接读取该 Debian 版本文件，原生判据仍以上游 106 源码为依据，不能把 106-6 当成 E01 已安装版本。E02 前置修订增加本地 dpkg status 中 dracut、dracut-core、dracut-network 已安装版本的受控 INFO 日志，以及精确匹配后独立的 C04.06-E01 OK 记录。仅在匹配时通过该单项，后续未知对象仍拒绝发布；没有匹配日志不能声称已实物验收。失败时不输出未知正文。版本、模块路径、生成条件或语义变化时重新审查；不把版本号本身作为唯一准入条件。
+
+预期真实证据（示意，非实际结果）：
+
+```text
+[CLEAN][T1-POST-BOOT][C04.06][INFO] dracut-core=<实际版本>
+[CLEAN][T1-POST-BOOT][C04.06-E01][OK] initrd.img-<版本>: etc/cmdline.d/00-btrfs.conf (exact native Btrfs pre-load; module present)
+```
+
+下一轮实验编号 R5 E02，待补 Run ID、版本及实际日志。测试预期 179 项；当前未执行。
 
 ## 5. C08.07-E01 — 两份构建策略精确退出
 

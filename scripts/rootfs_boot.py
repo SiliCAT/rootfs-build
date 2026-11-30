@@ -165,11 +165,13 @@ def active(data):
             if line.strip() and not line.lstrip().startswith(("#", ";"))]
 
 
-def audit_image(path, root_data, hosts):
+def audit_image(path, root_data, hosts, report=None):
     """Audit known identity/configuration namespaces; return inventory count.
 
     root_data is a guarded read-only callback for explicitly named root files.
-    This is not a general scan of executable strings or arbitrary firmware.
+    report optionally records individual successful evidence checks, never
+    raw configuration. This is not a general scan of executable strings or
+    arbitrary firmware.
     """
     entries = read_image(path)
     markers = [n for n in ("usr/lib/dracut/modules.txt", "lib/dracut/modules.txt") if n in entries]
@@ -225,6 +227,14 @@ def audit_image(path, root_data, hosts):
             check(content == root_data(name), "startup configuration differs from rootfs: " + name)
             if name == "etc/modprobe.d/99-nbd-max.conf":
                 check(re.fullmatch(rb"options nbd nbds_max=[1-9][0-9]*\n", content), "unexpected NBD module policy")
+        elif name == "etc/cmdline.d/00-btrfs.conf":
+            # C04.06-E01: dracut 106 90btrfs/installkernel writes this
+            # even with hostonly_cmdline=no. Not a general cmdline allowance.
+            check(regular(entry) == b" rd.driver.pre=btrfs\n",
+                  "C04.06-E01 unexpected Btrfs pre-load configuration: " + name)
+            check("btrfs" in modules, "C04.06-E01 Btrfs module missing: " + name)
+            if report is not None:
+                report("C04.06-E01", name + " (exact native Btrfs pre-load; module present)")
         elif name == "etc/cmdline" or name.startswith("etc/cmdline.d/") and kind != stat.S_IFDIR:
             tokens = regular(entry).decode("utf-8").split()
             check(all(token in ("ro", "rw", "rd.btrfs=0") for token in tokens),
