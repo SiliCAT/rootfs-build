@@ -1,0 +1,94 @@
+# Rootfs 公共清理规则证据与演化记录
+
+状态：初稿，R4 第一次真实迁移构建取证；2026-11-30。
+上位规范：[Debian Trixie Rootfs 公共身份及状态清理技术规范](rootfs-common-cleanup-spec.md)。
+
+## 1. 职责与维护原则
+
+最大化公共清理机制，最小化专属清理代码，同时完整保留各配方独立的产品策略。
+
+上位规范回答“必须满足什么状态”；本文回答“为什么形成这条规则、证据来自哪里、如何判定、何时需要重审”。实现和测试负责执行判据，不应成为唯一的设计知识载体。按对象语义和产物类型组织，不按配方名建立豁免。相同语义可以跨配方复用，但 rootfs、dracut、initramfs-tools、firmware 的实际文件形态必须分别验证。
+
+### 规则记录契约
+
+每项记录包括稳定 ID（Cxx.xx-E序号）、关联规范条目、状态、实际观察及出处（Commit、Run ID、日志行、包版本若已证实）、生产者及源码依据、形成原因、适用范围与阶段、拟定或最终判据、反例、实现及测试位置、真实产物验收与重审条件。一个对象的语义有实质变化时补充记录，不覆盖既有证据。无证据的版本或文件正文标记未知。
+
+状态：候选（尚待取证）→ 已定案（判据获认可）→ 已实现（含正反例测试）→ 实物验收（注明实际覆盖的配方、版本与阶段）。状态不是凭构建成功自动提升；旧规则的新增实验证据可以直接补记，不必重新发明规则。
+
+规则类别：构建污染（REMOVE/RESET）、合法原生状态（KEEP/VERIFY_ONLY）、配方产品策略（配方独立验收）、构建生命周期及边界（阶段、失败传播、审查覆盖）。不能将“来自软件包”“与 rootfs 相同”“文件名看似通用”单独当成放行依据。
+
+## 2. 实验索引
+
+| 实验 | 源码基线 | Run ID | 结论 |
+|---|---|---|---|
+| R1 schroot | b3e3ed6 | 46477063268 | 旧接口、T1 分段 fixture 及真实无内核构建通过（前轮审核） |
+| R2 schroot | dedf3fd | 46479802142 | 原生 DPKG 精确退出真实验证；临时 APT 仅 fixture（前轮审核） |
+| R3 schroot | fc999f3 | 46489352330 | CPIO fixture 与无内核回归通过；真实 dracut 未验收（前轮审核） |
+| R4 vm-dracut-sandbox E01 | ab133f9（本轮计划基线，ZIP 无独立产物引用记录） | [46493147461](https://github.com/SiliCAT/rootfs-build/actions/runs/46493147461) | 178 项测试通过，pre-boot、最终 dracut 和 post-boot 文件清理运行；C04.06 拒绝镜像，未进入 T2/verify/归档 |
+
+R4 E01 依据用户提供的 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut-sandbox-46493147461-1.zip`。其中 build.log 为 `work/rootfs-build.EnhA7pcp/build.log`，以下行号按原始文件计数；该 ZIP 不含 initramfs、包版本清单或 artifact-reference.json。不得以此推断镜像实际文件正文或最终产品能力。CI 日志是观察证据，不是源文件或完整镜像的替代品。
+
+## 3. 规则索引
+
+| ID | 对象 | 状态 |
+|---|---|---|
+| C04.06-E01 | dracut Btrfs 模块生成的内嵌驱动预加载参数 | 候选；源码已查，实际正文待核验 |
+| C08.07-E01 | APT/DPKG 构建临时片段精确退出 | 已实现；R4 post-boot 实物观察通过，最终验收待完成 |
+| C06.02-E01 | Ceph rbdmap、状态目录 | 既有规则，新增 R4 实物观察 |
+| C06.04-E01 | NFS state 空文件 | 既有规则，新增 R4 实物观察 |
+| C01.00-E01 | 启动镜像生成前的身份收敛 | 已实现；真实生成时序通过，镜像最终验收待完成 |
+| C09.01-E01 | mmdebstrap 临时 APT 文件与失败诊断时序 | 待调查，不改变规则 |
+
+## 4. C04.06-E01 — dracut 原生 Btrfs 驱动预加载参数
+
+**状态：候选；上游源码依据已查明，尚未获取本次实际文件正文，未修改代码。**
+
+### 观察
+
+R4 E01 build.log 892–1007：逐内核执行 dracut，967 行模块列表包含 btrfs；1002 行记录 early-microcode 生成业务，1005 行使用 zstd，1006 行记录镜像创建完成。1177 行：
+```text
+[CLEAN][ERR] C04.06 initrd.img-6.12.118+deb13-amd64: unreviewed embedded boot arguments: etc/cmdline.d/00-btrfs.conf
+```
+读取器已经走到配置语义检查；不代表所有归档成员的身份检查通过。日志未列出参数正文，亦未记录确切 dracut 包版本。
+
+### 生产者及原因
+
+[dracut 上游 106：90btrfs/module-setup.sh](https://github.com/dracut-ng/dracut/blob/106/modules.d/90btrfs/module-setup.sh) 的 cmdline() 返回前导空格加 `rd.driver.pre=btrfs`，注释说明用于较慢机器的早期驱动加载问题；installkernel() 安装 btrfs 驱动，并将 cmdline() 的输出写入 `etc/cmdline.d/00-btrfs.conf`。这一写入没有 hostonly_cmdline 条件。历史问题：[dracut issue #658](https://github.com/dracutdevs/dracut/issues/658)。Trixie 包清单也列有该模块，但不能仅据包清单确定本次构建的包版本或内容。
+
+由源码推导的预期字节是 `b" rd.driver.pre=btrfs\\n"`（一个前导空格、LF 结尾）。这是提前加载文件系统驱动的通用功能参数，不包含设备 UUID、IP、MAC、根设备、认证或实例身份。不能把“禁止固化实例参数”误解为“禁止所有内嵌参数”；hostonly=no 与 hostonly_cmdline=no 并不意味着所有模块都停止生成通用参数。
+
+### 候选判据（待实物核验与定案）
+
+对 dracut 镜像中的精确路径 `etc/cmdline.d/00-btrfs.conf`，要求普通单链接文件，内容只包含经确认的原生 Btrfs 预加载参数；优先按实际源码与实物确定的字节精确比较，并核对 dracut 模块清单存在 btrfs。不存在正常 SKIP；若存在且不符合判据则拒绝发布。不改变镜像，不删除该文件，不为全部 rd.driver.pre 或 cmdline.d 放行，不按配方名特判。未来其他驱动或新路径需要独立证据。
+
+反例：附加 root=、ip=、rd.iscsi.password=；换成未知驱动、未知路径、链接、重复或额外参数；缺失对应模块。回归应包括原生正例和这些反例。现有实现位置 `scripts/rootfs_boot.py:audit_image`，测试位置 `tests/test_rootfs_cleanup.py:BootReaderTest`；尚未写入新判据。
+
+### 下一步证据
+
+记录实际 dracut-core 包版本；只读取此已知非秘密参数文件，核对字节/参数及模块清单。不能取得原镜像时，在下一次失败构建中用 builder 读取器输出针对该对象的受控判断（不输出未知参数或秘密正文），或在隔离环境复现。核验后才定案并修改代码及正反例测试。版本、模块路径、生成条件或语义变化时重新审查；不把版本号本身作为唯一准入条件。
+
+## 5. C08.07-E01 — 两份构建策略精确退出
+
+既有 R2 规则。R4 E01 build.log 1138–1142：旧专属 APT 路径 SKIP、DPKG 和公共 APT 片段均 ACT→OK。依据现有实现，两份文件均先通过固定路径、声明、普通单链接、root:root 权限及字节检查，再删除。两配方策略值不同，仍由同一机制处理；合法持久 APT 配置不在删除范围。此为真实 post-boot 退出证据，尚未验证 mmdebstrap 返回后是否重生。实现 `rootfs-cleanup.py:retire_build_fragments`；正反例见 R2 测试。T2 与 verify 待 R5/R6。
+
+## 6. C06.02-E01 — Ceph 原生配置与目录
+
+R4 E01 build.log 1073–1075：`var/lib/ceph`、`etc/ceph/rbdmap`、`etc/ceph` 均 OK。现有 inspect_tree 对状态目录只接受目录树，对配置仅接受无有效行的文件；据此可确认本次被检查的 rbdmap 没有有效配置，而非已证实逐字节为空，也不能据此认可所有 Ceph 文件。保留目录与合法空/注释配置，拒绝未审查 keyring、连接状态或活跃映射。包版本、确切属主/权限及服务原生 enablement 不在该日志的证实范围。原规则不变；其他配方可复用相同语义，最终产品能力验收仍由配方负责。
+
+## 7. C06.04-E01 — NFS 客户端状态
+
+R4 E01 build.log 1076–1081：sm、sm.bak OK，state OK，etab、rmtab、nfsdcltrack SKIP。现有代码要求 state 若存在则普通单链接、字节为空；这不是所有 NFS 版本的普遍默认结论。保留空文件和目录结构，不允许据此将任何非空 state 自动归零。原规则不变。未来非空状态需调查生产者和运行期语义。
+
+## 8. C01.00-E01 — 镜像生成时序
+
+R4 E01 build.log 769–849：hostname、machine-id、hosts、DNS 及六个 SSH 主机密钥文件在 pre-boot 收敛，原生 IQN KEEP；892–1006 最终 dracut 生成；1014–1024 相关身份已通过 post-boot 检查。证明真实构建的先后关系正确，而不是证明镜像内部已经无旧身份。必须继续执行 C04.06、T2 和最终只读验收；失败应修正生成前的状态或已证实的审查规则，禁止 T2 重建。
+
+## 9. C09.01-E01 — 临时文件与失败取证（待调查）
+
+R4 E01 build.log 1144–1145 记录 T1-post-boot 删除 `tmp/mmdebstrap.apt.conf.*`。目前不能判断这是否仍被 mmdebstrap 后续收尾使用；本轮在镜像审核失败后退出，未到达工具正常返回。已有 schroot 构建通过是相关证据，但不是所有配方的证明。R5/R6 应观察正常返回及工具收尾；若存在消费者依赖，应按最后消费者时序调整公共规则，而不是按配方名豁免。
+
+本轮失败时日志已被 C09 清空，ZIP 中 apt/term.log 与 dpkg.log 为零字节。应考虑在清理之前将必要的非秘密诊断信息复制到 builder 侧日志；针对镜像拒绝对象记录路径、类别、版本及受控判定，禁止打印整份 cmdline 或凭据。现有失败保留机制不能保证 CI 上传完整根目录或镜像。本条不改变清理时序，也未新增取证代码。
+
+## 10. 维护约定
+
+后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。
