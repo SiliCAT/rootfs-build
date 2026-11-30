@@ -15,7 +15,7 @@ import stat
 import sys
 import tempfile
 
-from rootfs_boot import BootError, audit_image
+from rootfs_boot import BootAuditError, BootError, audit_image
 
 HOSTS = b"127.0.0.1       localhost\n::1             localhost ip6-localhost ip6-loopback\nff02::1         ip6-allnodes\nff02::2         ip6-allrouters\n"
 POLICY = b"#!/bin/sh\nexit 101\n"
@@ -531,6 +531,7 @@ class Cleanup:
             version = packages.get(name, "")
             if re.fullmatch(r"[0-9][A-Za-z0-9.+:~\-]*", version):
                 self.log("C04.06", name + "=" + version, "INFO")
+        rejected = []
         for version, image in sorted(images.items()):
             kernel = self.path("boot/vmlinuz-" + version)
             require(self.regular(kernel).st_size > 0, "C04.06 empty kernel: " + version)
@@ -538,9 +539,19 @@ class Cleanup:
                 count = audit_image(
                     image, root_data, HOSTS,
                     report=lambda rule, detail: self.log(rule, image.name + ": " + detail, "OK"))
+            except BootAuditError as exc:
+                for finding in exc.findings:
+                    self.log("C04.06", image.name + ": " + finding, "ISSUE")
+                self.log("C04.06", "%s: %d issue(s), %d reported, %d omitted" %
+                         (image.name, exc.total, len(exc.findings),
+                          exc.total - len(exc.findings)), "REJECT")
+                rejected.append(image.name + ": " + str(exc))
+                continue
             except (BootError, OSError, UnicodeError) as exc:
                 raise Invalid("C04.06 " + image.name + ": " + str(exc)) from exc
             self.log("C04.06", image.name + " (dracut, %d members)" % count, "OK")
+        require(not rejected, "C04.06 rejected %d image(s): %s" %
+                (len(rejected), "; ".join(rejected)))
 
     def run(self):
         # Check package integrity and the declared required packages before any

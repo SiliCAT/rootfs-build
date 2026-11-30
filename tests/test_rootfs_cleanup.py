@@ -10,7 +10,7 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/rootfs-cleanup.py"
 sys.path.insert(0, str(SCRIPT.parent))
-from rootfs_boot import BootError, audit_image, read_image
+from rootfs_boot import BootAuditError, BootError, MAX_FINDINGS, audit_image, read_image
 
 
 def cpio(members, crc=False):
@@ -216,6 +216,54 @@ class BootReaderTest(unittest.TestCase):
             with self.subTest(kind=member[1]), self.assertRaisesRegex(BootError, "malformed file"):
                 self.audit(cpio(members + [member]), report=report)
         self.assertEqual(reports, [])
+
+    def test_batch_member_findings_and_independent_positive_evidence(self):
+        members = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        members.append(file_member("usr/lib/dracut/modules.txt", b"base\nbtrfs\nsystemd-sysusers\n"))
+        members.extend([
+            file_member("etc/apt/auth.conf", b"SECRET-FIXTURE"),
+            file_member("etc/cmdline.d/00-btrfs.conf", b" rd.driver.pre=btrfs\n"),
+            file_member("etc/cmdline.d/99-host.conf", b"\xffSECRET-FIXTURE"),
+            file_member("etc/hostname", b"builder\n"),
+            file_member("etc/shadow", b"root:!unprovisioned:20336::::::\n"),
+            file_member("etc/unreviewed.conf", b"SECRET-FIXTURE"),
+            link_member("etc/unreviewed.link", b"/SECRET-FIXTURE"),
+            file_member("var/lib/iscsi/nodes/.dracut", b""),
+            file_member("var/lib/iscsi/nodes/SECRET-FIXTURE/session", b"x"),
+        ])
+        reports = []
+        raw = cpio(members)
+        with self.assertRaises(BootAuditError) as result:
+            self.audit(raw, report=lambda rule, detail: reports.append(rule))
+        exc = result.exception
+        self.assertEqual(exc.total, 7)
+        self.assertEqual(len(exc.findings), 7)
+        joined = "\n".join(exc.findings)
+        for reason in ("forbidden startup identity/state", "invalid configuration encoding",
+                       "nonempty startup identity", "UNKNOWN path=etc/unreviewed.conf type=regular",
+                       "UNKNOWN path=etc/unreviewed.link type=symlink",
+                       "path=var/lib/iscsi/nodes/.dracut type=regular bytes=0 nlink=1",
+                       "path=var/lib/iscsi/nodes/<redacted>"):
+            self.assertIn(reason, joined)
+        self.assertNotIn("SECRET-FIXTURE", joined + str(exc))
+        self.assertEqual(reports, ["C04.06-E01", "C04.06-E02"])
+        self.assertEqual(self.path.read_bytes(), raw)
+        # Structural errors must not enter member collection or emit positives.
+        reports.clear()
+        with self.assertRaises(BootError) as result:
+            self.audit(cpio(members + [file_member("../escape", b"")]),
+                       report=lambda rule, detail: reports.append(rule))
+        self.assertNotIsInstance(result.exception, BootAuditError)
+        self.assertEqual(reports, [])
+
+    def test_batch_finding_limit_never_approves_image(self):
+        members = dracut_members() + [
+            file_member("etc/unknown-%04d" % i, b"x") for i in range(MAX_FINDINGS + 3)]
+        with self.assertRaises(BootAuditError) as result:
+            self.audit(cpio(members))
+        self.assertEqual(result.exception.total, MAX_FINDINGS + 3)
+        self.assertEqual(len(result.exception.findings), MAX_FINDINGS)
+        self.assertIn("unknown-0000", result.exception.findings[0])
 
     def test_boot_reader_does_not_modify_image(self):
         raw = gzip.compress(cpio(dracut_members()))
@@ -654,6 +702,24 @@ class CleanupTest(unittest.TestCase):
         result = self.execute("verify", 95)
         self.assertIn("initrd.img-6.12-b", result.stderr)
         self.assertIn("nonempty startup identity", result.stderr)
+
+    def test_batch_rejections_across_kernel_images(self):
+        a = self.put_boot_image("6.12-a", cpio(dracut_members() + [
+            file_member("etc/hostname", b"builder\n"), file_member("etc/unknown-a", b"x")]))
+        b = self.put_boot_image("6.12-b", cpio(dracut_members() + [
+            file_member("etc/unknown-b", b"x")]))
+        c = self.put_boot_image("6.12-c")
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (a, b, c)}
+        for stage in ("t1-post-boot", "t2", "verify"):
+            result = self.execute(stage, 95)
+            self.assertIn("rejected 2 image(s)", result.stderr)
+            self.assertIn(a.name + ": REJECT path=etc/hostname", result.stdout)
+            self.assertIn(a.name + ": UNKNOWN path=etc/unknown-a", result.stdout)
+            self.assertIn(b.name + ": UNKNOWN path=etc/unknown-b", result.stdout)
+            self.assertIn(c.name + " (dracut,", result.stdout)
+            self.assertNotIn("C01-C09 finished", result.stdout)
+        for p, original in before.items():
+            self.assertEqual((p.read_bytes(), p.stat().st_mtime_ns), original)
 
     def test_boot_version_coverage_and_unsupported_artifacts(self):
         self.put_boot_image("6.12-a")

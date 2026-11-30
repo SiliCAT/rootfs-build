@@ -1,6 +1,6 @@
 # Rootfs 公共清理规则证据与演化记录
 
-状态：R5 E02 实物取证，2026-11-30。
+状态：R5 E03 实物取证及 E04 批量取证机制，2026-11-30。
 上位规范：[Debian Trixie Rootfs 公共身份及状态清理技术规范](rootfs-common-cleanup-spec.md)。
 
 ## 1. 职责与维护原则
@@ -28,16 +28,21 @@
 
 | R5 E02 vm-dracut-sandbox | 98df988（本轮计划基线，ZIP 无独立产物引用记录） | [46498351685](https://github.com/SiliCAT/rootfs-build/actions/runs/46498351685) | 179 项测试通过；dracut 106-6，C04.06-E01 真实匹配通过；shadow 检查阻断，未进入 T2/verify/归档 |
 
+| R5 E03 vm-dracut-sandbox | a290875 | [46512892257](https://github.com/SiliCAT/rootfs-build/actions/runs/46512892257) | 180 项测试通过；E01、E02 真实镜像单项通过；iSCSI .dracut 标记阻断 |
+
 R4 E01 依据用户提供的 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut-sandbox-46493147461-1.zip`。其中 build.log 为 `work/rootfs-build.EnhA7pcp/build.log`，以下行号按原始文件计数；该 ZIP 不含 initramfs、包版本清单或 artifact-reference.json。不得以此推断镜像实际文件正文或最终产品能力。CI 日志是观察证据，不是源文件或完整镜像的替代品。
 
 R5 E02 依据 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut-sandbox-46498351685-1.zip`，`work/rootfs-build.s6OODwGW/build.log` 1187 行，`workflow.log` 2012 行。ZIP 无 initramfs、shadow 正文及独立产物引用记录；不能从文件路径或计划基线推断完整产物验收。
+
+R5 E03 依据 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut-sandbox-46512892257-1.zip`；build.log 路径 `work/rootfs-build.iiF55RLt/build.log`，1188 行；workflow.log 2014 行。workflow.log 816 行 180 tests / OK（8.816 秒）；build.log 1180–1182 行记录 E01/E02 单项 OK 与下一阻断对象。GitHub Actions run 元数据确认 head_sha=a290875ab4150aa2e871667270df50f0719dc939。
 
 ## 3. 规则索引
 
 | ID | 对象 | 状态 |
 |---|---|---|
 | C04.06-E01 | dracut Btrfs 模块生成的内嵌驱动预加载参数 | 已实现，R5 E02 真实镜像单项验收通过 |
-| C04.06-E02 | initramfs shadow 原生未初始化凭据标记 | 条件式判据已实现；单元测试及真实字段验收待完成 |
+| C04.06-E02 | initramfs shadow 原生未初始化凭据标记 | 已实现，R5 E03 真实镜像单项验收通过 |
+| C04.06-E03 | iSCSI nodes/.dracut | 候选，待批量取证与来源调查 |
 | C08.07-E01 | APT/DPKG 构建临时片段精确退出 | 已实现；R4 post-boot 实物观察通过，最终验收待完成 |
 | C06.02-E01 | Ceph rbdmap、状态目录 | 既有规则，新增 R4 实物观察 |
 | C06.04-E01 | NFS state 空文件 | 既有规则，新增 R4 实物观察 |
@@ -112,7 +117,7 @@ R4 E01 build.log 1144–1145 记录 T1-post-boot 删除 `tmp/mmdebstrap.apt.conf
 
 ## 10. C04.06-E02 — initramfs shadow 原生未初始化凭据标记
 
-**状态：R5 E03 前置修订已实现条件式判据，待测试与真实镜像验收。** R5 E02 的实际 shadow 字段仍未知；同版本 Debian 缺陷记录及原生源码提供依据，不代替本项目实物。
+**状态：R5 E03 真实镜像单项验收通过。** R5 E02 的实际 shadow 字段仍未知；同版本 Debian 缺陷记录及原生源码提供依据，不代替本项目实物。
 
 ### 实际观察与边界
 
@@ -145,8 +150,40 @@ E03 实现位于 `scripts/rootfs_boot.py:audit_shadow`，由 `audit_image` 在�
 [CLEAN][T1-POST-BOOT][C04.06-E02][OK] initrd.img-<版本>: etc/shadow (native root unprovisioned marker; all records accepted)
 ```
 
-R5 E03 待补 Run ID 与实际证据。不清理或重写启动镜像，不改变正式 rootfs C03.02，不借此修复原生 emergency shell 问题；该能力是否需要单独修复属于产品决策。系统软件包版本或生成逻辑变化需重审。
+R5 E03 build.log 1181 行实际记录：
 
-## 11. 维护约定
+```text
+[CLEAN][T1-POST-BOOT][C04.06-E02][OK] initrd.img-6.12.118+deb13-amd64: etc/shadow (native root unprovisioned marker; all records accepted)
+```
+180 项测试全部通过。该日志确认本次实际 shadow 文件满足判据，不代表全部账户数据库或整个镜像已验收。不清理或重写启动镜像，不改变正式 rootfs C03.02，不借此修复原生 emergency shell 问题；该能力是否需要单独修复属于产品决策。系统软件包版本或生成逻辑变化需重审。
+
+## 11. C04.06-E03 — iSCSI nodes/.dracut（候选）
+
+R5 E03 build.log 1182 行：
+```text
+[CLEAN][ERR] C04.06 initrd.img-6.12.118+deb13-amd64: forbidden startup identity/state: var/lib/iscsi/nodes/.dracut
+```
+现有规则将 iSCSI nodes 下非目录对象拒绝；该日志只能证明路径命中规则，不能证实它是合法占位、空文件或连接状态。E04 不修改此判据；取得类型、长度及链接数后集中调查生产者、内容语义、适用条件，并建立独立正反例。禁止将整个 nodes 目录豁免。
+
+## 12. R5 E04 — 安全批量取证机制
+
+前三轮实验逐项中断导致每发现一个问题就需要重新构建；E04 将**对象政策失败的判定时点与拒绝时点分离**，并不将失败转为警告。实现 `scripts/rootfs_boot.py:BootAuditError, member_finding, audit_image` 和 `scripts/rootfs-cleanup.py:verify_boot_artifacts`。
+
+- 结构/覆盖/授权边界保持 fail-fast：解压失败、CPIO 截断、重复/越界路径、异常祖先、未知镜像、无效模块清单、hostonly/opaque、内核集合不一致及 builder I/O/路径守卫异常。此类失败不能声称已完成批量审查。
+- 已安全解析并识别的镜像内，按路径排序逐个审查；每个成员最多记录首个政策问题（包括未知对象、凭据/状态不合格、配置编码错误等），继续其他独立成员。shadow 内部仍为首个记录失败；只有整个 shadow 通过才记录正向证据。未修改任何准入判据，不执行/展开/修改目标文件。
+- 每个镜像最多保留 256 条问题，仍检查剩余成员并统计准确总数/省略数；超限仍拒绝，不冒充完整明细。若多个结构安全的镜像存在，政策失败不阻断其余镜像；结构/守卫错误仍立即终止。整个阶段存在任何拒绝则返回 95，禁止发布。
+- ISSUE 输出固定分类 UNKNOWN/REJECT、路径、类型、长度、链接数及既有固定理由；路径转义/截断，常见凭据存储与用户 home 动态后缀脱敏（固定 .dracut 名称保留）。不输出正文、内容散列、链接目标或 shadow 字段。路径不是完全匿名化的数据，未知路径本身仍可能含实例名称；不得无差别输出更多内容。
+- 独立规则正向 OK 保留，镜像 REJECT 与成功镜像 OK 分开；未全部通过不产生阶段成功标记。
+
+示意（不是实际 E04 结果）：
+```text
+[CLEAN][T1-POST-BOOT][C04.06][ISSUE] initrd.img-...: UNKNOWN path=etc/example type=regular bytes=12 nlink=1: unreviewed startup objects: etc/example
+[CLEAN][T1-POST-BOOT][C04.06][REJECT] initrd.img-...: 1 issue(s), 1 reported, 0 omitted
+[CLEAN][ERR] C04.06 rejected 1 image(s): ...
+```
+
+新增测试：`test_batch_member_findings_and_independent_positive_evidence`、`test_batch_finding_limit_never_approves_image`、`test_batch_rejections_across_kernel_images`。覆盖多个政策失败、后续正向证据、非 UTF-8、脱敏、结构 fail-fast、数量上限、多镜像及所有最终阶段拒绝、镜像不修改。预期全项目 183 项测试，待真实工作流验证。E04 首轮集中采集完整的已审查范围问题清单，再按对象语义分组进行源码调查，不凭类型/长度直接放行。
+
+## 13. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。

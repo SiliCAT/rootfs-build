@@ -12,11 +12,46 @@ MAX_IMAGE = 256 * 1024 * 1024
 MAX_CPIO = 512 * 1024 * 1024
 MAX_ENTRIES = 100000
 MAX_CONFIG = 4 * 1024 * 1024
+MAX_FINDINGS = 256
 MAGIC = (b"070701", b"070702")
 
 
 class BootError(ValueError):
     pass
+
+
+class BootAuditError(BootError):
+    """A structurally readable image failed one or more member policies."""
+
+    def __init__(self, findings, total):
+        self.findings = tuple(findings)
+        self.total = total
+        super().__init__("boot policy rejected: %d issue(s), %d reported; first: %s"
+                         % (total, len(self.findings), self.findings[0]))
+
+
+def diagnostic_name(name):
+    # Dynamic credential-store and user-home names can carry instance data.
+    # The known .dracut marker is a fixed name, not a connection identifier.
+    for prefix in ("etc/iscsi/nodes/", "var/lib/iscsi/nodes/",
+                   "etc/iscsi/send_targets/", "var/lib/iscsi/send_targets/",
+                   "etc/apt/auth.conf.d/", "root/", "home/"):
+        if name.startswith(prefix) and name != "var/lib/iscsi/nodes/.dracut":
+            return prefix + "<redacted>"
+    escaped = name.encode("unicode_escape").decode("ascii")
+    return escaped if len(escaped) <= 240 else escaped[:240] + "...<truncated>"
+
+
+def member_finding(name, entry, category, reason):
+    kind, nlink, data = entry
+    kinds = {stat.S_IFREG: "regular", stat.S_IFDIR: "directory", stat.S_IFLNK: "symlink",
+             stat.S_IFCHR: "char", stat.S_IFBLK: "block", stat.S_IFIFO: "fifo", stat.S_IFSOCK: "socket"}
+    safe = diagnostic_name(name)
+    # Reasons are fixed policy strings, optionally containing this member name.
+    # No payload bytes, digests, link targets or decoded field values.
+    reason = reason.replace(name, safe) if name else reason
+    return "%s path=%s type=%s bytes=%d nlink=%d: %s" % (
+        category, safe, kinds[kind], len(data), nlink, reason)
 
 
 def check(condition, reason):
@@ -209,8 +244,9 @@ def audit_image(path, root_data, hosts, report=None):
 
     root_data is a guarded read-only callback for explicitly named root files.
     report optionally records individual successful evidence checks, never
-    raw configuration. This is not a general scan of executable strings or
-    arbitrary firmware.
+    raw configuration. Structural/coverage errors stop immediately; member
+    policy failures are collected to a bounded report and still reject the
+    image. This is not a general scan of executable strings or arbitrary firmware.
     """
     entries = read_image(path)
     markers = [n for n in ("usr/lib/dracut/modules.txt", "lib/dracut/modules.txt") if n in entries]
@@ -246,48 +282,63 @@ def audit_image(path, root_data, hosts, report=None):
     }
     copied = {"etc/services", "etc/rpc", "etc/protocols", "etc/netconfig",
               "etc/modprobe.d/99-nbd-max.conf"}
-    unknown = []
+    findings = []
+    total = 0
     for name, entry in sorted(entries.items()):
-        kind, nlink, data = entry
-        if name in forbidden or name.startswith(("etc/ssh/ssh_host_", "etc/apt/auth.conf.d/",
-                                                  "etc/iscsi/nodes/", "var/lib/iscsi/nodes/")) and kind != stat.S_IFDIR:
-            raise BootError("forbidden startup identity/state: " + name)
-        if name in empty:
-            check(regular(entry) == b"", "nonempty startup identity/configuration: " + name)
-        elif name == "etc/hosts":
-            check(regular(entry) == hosts, "unexpected startup hosts")
-        elif name in iqn:
-            original = root_data("etc/iscsi/initiatorname.iscsi")
-            check(original is not None and regular(entry) == original, "startup IQN differs from native rootfs identity")
-        elif name in generated:
-            check(regular(entry) == generated[name], "unexpected generated startup configuration: " + name)
-        elif name in copied:
-            content = regular(entry)
-            check(content == root_data(name), "startup configuration differs from rootfs: " + name)
-            if name == "etc/modprobe.d/99-nbd-max.conf":
-                check(re.fullmatch(rb"options nbd nbds_max=[1-9][0-9]*\n", content), "unexpected NBD module policy")
-        elif name == "etc/cmdline.d/00-btrfs.conf":
-            # C04.06-E01: dracut 106 90btrfs/installkernel writes this
-            # even with hostonly_cmdline=no. Not a general cmdline allowance.
-            check(regular(entry) == b" rd.driver.pre=btrfs\n",
-                  "C04.06-E01 unexpected Btrfs pre-load configuration: " + name)
-            check("btrfs" in modules, "C04.06-E01 Btrfs module missing: " + name)
-            if report is not None:
-                report("C04.06-E01", name + " (exact native Btrfs pre-load; module present)")
-        elif name == "etc/cmdline" or name.startswith("etc/cmdline.d/") and kind != stat.S_IFDIR:
-            tokens = regular(entry).decode("utf-8").split()
-            check(all(token in ("ro", "rw", "rd.btrfs=0") for token in tokens),
-                  "unreviewed embedded boot arguments: " + name)
-        elif name == "etc/mtab":
-            check(kind == stat.S_IFLNK and bytes(data) == b"/proc/self/mounts", "unexpected startup mtab")
-        elif name in ("var/run", "var/lock"):
-            expected = {"var/run": (b"../run", b"/run"), "var/lock": (b"../run/lock", b"/run/lock")}[name]
-            check(kind == stat.S_IFLNK and bytes(data) in expected, "unexpected runtime link: " + name)
-        elif name == "etc/shadow":
-            audit_shadow(entry, modules, report)
-        elif name.startswith(("etc/", "usr/etc/", "var/", "run/", "root/", "home/", "tmp/")) and kind != stat.S_IFDIR:
-            # Do not bless an arbitrary rootfs copy: the rootfs may itself
-            # contain a configuration the current common rules do not inspect.
-            unknown.append(name)
-    check(not unknown, "unreviewed startup objects (%d): %s" % (len(unknown), ", ".join(unknown[:80])))
+        try:
+            kind, nlink, data = entry
+            if name in forbidden or name.startswith(("etc/ssh/ssh_host_", "etc/apt/auth.conf.d/",
+                                                      "etc/iscsi/nodes/", "var/lib/iscsi/nodes/")) and kind != stat.S_IFDIR:
+                raise BootError("forbidden startup identity/state: " + name)
+            if name in empty:
+                check(regular(entry) == b"", "nonempty startup identity/configuration: " + name)
+            elif name == "etc/hosts":
+                check(regular(entry) == hosts, "unexpected startup hosts")
+            elif name in iqn:
+                original = root_data("etc/iscsi/initiatorname.iscsi")
+                check(original is not None and regular(entry) == original, "startup IQN differs from native rootfs identity")
+            elif name in generated:
+                check(regular(entry) == generated[name], "unexpected generated startup configuration: " + name)
+            elif name in copied:
+                content = regular(entry)
+                check(content == root_data(name), "startup configuration differs from rootfs: " + name)
+                if name == "etc/modprobe.d/99-nbd-max.conf":
+                    check(re.fullmatch(rb"options nbd nbds_max=[1-9][0-9]*\n", content), "unexpected NBD module policy")
+            elif name == "etc/cmdline.d/00-btrfs.conf":
+                # C04.06-E01: dracut 106 90btrfs/installkernel writes this
+                # even with hostonly_cmdline=no. Not a general cmdline allowance.
+                check(regular(entry) == b" rd.driver.pre=btrfs\n",
+                      "C04.06-E01 unexpected Btrfs pre-load configuration: " + name)
+                check("btrfs" in modules, "C04.06-E01 Btrfs module missing: " + name)
+                if report is not None:
+                    report("C04.06-E01", name + " (exact native Btrfs pre-load; module present)")
+            elif name == "etc/cmdline" or name.startswith("etc/cmdline.d/") and kind != stat.S_IFDIR:
+                tokens = regular(entry).decode("utf-8").split()
+                check(all(token in ("ro", "rw", "rd.btrfs=0") for token in tokens),
+                      "unreviewed embedded boot arguments: " + name)
+            elif name == "etc/mtab":
+                check(kind == stat.S_IFLNK and bytes(data) == b"/proc/self/mounts", "unexpected startup mtab")
+            elif name in ("var/run", "var/lock"):
+                expected = {"var/run": (b"../run", b"/run"), "var/lock": (b"../run/lock", b"/run/lock")}[name]
+                check(kind == stat.S_IFLNK and bytes(data) in expected, "unexpected runtime link: " + name)
+            elif name == "etc/shadow":
+                audit_shadow(entry, modules, report)
+            elif name.startswith(("etc/", "usr/etc/", "var/", "run/", "root/", "home/", "tmp/")) and kind != stat.S_IFDIR:
+                # Do not bless an arbitrary rootfs copy: the rootfs may itself
+                # contain a configuration the current common rules do not inspect.
+                raise BootError("unreviewed startup objects: " + name)
+        except BootError as exc:
+            total += 1
+            if len(findings) < MAX_FINDINGS:
+                reason = str(exc)
+                category = ("UNKNOWN" if reason.startswith("unreviewed startup objects:")
+                            else "REJECT")
+                findings.append(member_finding(name, entry, category, reason))
+        except UnicodeDecodeError:
+            total += 1
+            if len(findings) < MAX_FINDINGS:
+                findings.append(member_finding(name, entry, "REJECT",
+                                               "invalid configuration encoding"))
+    if total:
+        raise BootAuditError(findings, total)
     return len(entries)
