@@ -199,6 +199,27 @@ Run [46514870327](https://github.com/SiliCAT/rootfs-build/actions/runs/465148703
 
 实现 rootfs_boot.py:NativePackageFiles/audit_native；新增两项测试 test_native_package_objects_are_exact_and_scoped / test_native_config_requires_package_and_root_bytes，覆盖来源篡改、未知路径、空占位异常、模块缺失、链接错误、目标内容错误、conffile 修改及错误消息不泄露。预计 185 项测试，真实 E05 待验证。
 
-## 14. 维护约定
+## 14. R5 E05 实物结果与 E06 账户历史备份规则
+
+Run [46517809606](https://github.com/SiliCAT/rootfs-build/actions/runs/46517809606)，commit ef2a43458bd9aace1f9dbe1510020cd0cd3d4e4f。直接读取 build job 142198155617 共 2353 行，185 tests / OK（9.722s）。21:34:51 UTC 的 E01–E07 正向日志与 E04 对象列表核对，53 个候选全部匹配；仍有 6 个问题，6 reported、0 omitted，未进入 T2/最终 verify/归档：
+
+| 路径 | 字节 | 类型/链接数 |
+|---|---:|---|
+| etc/group | 546 | regular/1 |
+| etc/group- | 53 | regular/1 |
+| etc/gshadow | 394 | regular/1 |
+| etc/ld.so.cache | 4603 | regular/1 |
+| etc/passwd | 929 | regular/1 |
+| etc/passwd- | 73 | regular/1 |
+
+### C04.06-E08 — pre-sysusers 账户备份
+
+E05 实际日志记录 systemd-sysusers 创建 root 和多个 Debian 系统账户，证实镜像账户数据库为独立生成。[systemd v257 sysusers.c](https://github.com/systemd/systemd/blob/v257/src/sysusers/sysusers.c#L943-L964) 在安装新数据库前调用 make_backup 为 group、gshadow、passwd、shadow 生成旧文件备份；[dracut 106 00systemd/module-setup.sh](https://github.com/dracut-ng/dracut/blob/106/modules.d/00systemd/module-setup.sh#L107-L121) 在 systemd-sysusers 前将指定的 rootfs 行复制到镜像 passwd/group。E05 的两个备份为小型普通单链接文件，正文未保存，因此只建立可核验的条件式规则，不推断实际内容已经合格。
+
+精确限定 etc/passwd- 和 etc/group-，要求 systemd、systemd-sysusers 模块均存在。仅允许 00systemd 明确的 passwd 账户 adm/systemd-network、group 的 wheel/adm/utmp/root/systemd-network；结构及唯一性合法，x 占位而非空密码或散列，系统数值 ID（0–999 或 65534），passwd 非 UID/GID 0、非普通用户 home、非登录 shell，group 禁止附加成员且只有 root 可用 GID 0。每条记录必须在正式 rootfs 对应数据库及镜像当前数据库中精确出现一次，同名记录亦必须唯一。该组合并不放行当前数据库，后者仍需独立审查。未匹配对象保留拒绝；不允许 shadow-、gshadow- 或其他备份整体豁免。无正文、账户名、密码字段输出。实现 audit_account_backup，测试 test_native_account_backups_are_scoped_and_credential_free。预计 186 项测试，E06 实物待验证。
+
+其余 passwd/group/gshadow 与 ld.so.cache 尚未形成充分判据，保持未知拒绝。原生账户生成需查明 Debian basic.conf 等软件包定义与动态 UID/GID、账户及成员关系；动态链接缓存由 dracut-init.sh build_ld_cache 调用 ldconfig -r 镜像根生成，需要独立格式和镜像内路径核验，不认可仅凭魔数或大小。E06 先验证两条明确备份规则，不改变配方或任何已有安全规则。
+
+## 15. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。

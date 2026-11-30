@@ -352,6 +352,60 @@ class NativePackageFiles:
         return data
 
 
+def audit_account_backup(name, entry, entries, modules, root_data):
+    """C04.06-E08: only pre-sysusers native account copies, not arbitrary history."""
+    check("systemd" in modules and "systemd-sysusers" in modules,
+          "account backup native module missing")
+    source = name[:-1]
+    check(source in entries, "account backup current database missing")
+    original = root_data(source)
+    check(original is not None, "account backup rootfs database missing")
+    passwd = name == "etc/passwd-"
+    # 00systemd installs only these rows before 60systemd-sysusers.
+    allowed = ({b"adm", b"systemd-network"} if passwd else
+               {b"wheel", b"adm", b"utmp", b"root", b"systemd-network"})
+    root_rows = original.split(b"\n")
+    current_rows = regular(entries[source]).split(b"\n")
+    rows = regular(entry).split(b"\n")
+    if rows[-1] == b"":
+        rows.pop()
+    check(bool(rows), "account backup empty")
+    seen = set()
+    for number, row in enumerate(rows, 1):
+        where = "account backup line %d: " % number
+        fields = row.split(b":")
+        check(len(fields) == (7 if passwd else 4)
+              and all(32 <= ch <= 126 for ch in row), where + "malformed record")
+        account, password = fields[:2]
+        check(account in allowed and account not in seen,
+              where + "unreviewed or duplicate native account")
+        seen.add(account)
+        check(password == b"x", where + "unreviewed credential field")
+        ids = fields[2:4] if passwd else fields[2:3]
+        check(all(re.fullmatch(rb"(?:0|[1-9][0-9]{0,4})", v) for v in ids),
+              where + "malformed numeric identity")
+        check(all(int(v) <= 999 or int(v) == 65534 for v in ids),
+              where + "non-system numeric identity")
+        if passwd:
+            check(int(ids[0]) != 0 and int(ids[1]) != 0,
+                  where + "privileged non-root account")
+            check(fields[5].startswith(b"/") and not fields[5].startswith(b"/home/")
+                  and fields[5] != b"/home" and b".." not in fields[5].split(b"/")
+                  and fields[6] in (b"/usr/sbin/nologin", b"/sbin/nologin", b"/bin/false", b"/usr/bin/false"),
+                  where + "unreviewed home or login shell")
+        else:
+            check((ids[0] == b"0") == (account == b"root") and fields[3] == b"",
+                  where + "unreviewed group identity or membership")
+        # Exact existing source and surviving current row are both necessary.
+        # Neither can independently authorize a new name or historical secret.
+        check(root_rows.count(row) == 1 and current_rows.count(row) == 1,
+              where + "native source or current row differs")
+        for database in (root_rows, current_rows):
+            check(sum(r.split(b":", 1)[0] == account for r in database) == 1,
+                  where + "ambiguous native account")
+    return len(rows)
+
+
 def audit_native(name, entry, entries, modules, native, report):
     """Explicit native objects found in E04, not an exemption for their parent."""
     def accepted(rule, detail):
@@ -373,6 +427,9 @@ def audit_native(name, entry, entries, modules, native, report):
     def dracut_path(directory, filename):
         return "usr/lib/dracut/modules.d/" + directory + "/" + filename
 
+    if name in ("etc/passwd-", "etc/group-"):
+        count = audit_account_backup(name, entry, entries, modules, native.root_data)
+        return accepted("C04.06-E08", "native pre-sysusers backup; %d exact safe rows" % count)
     if name == "var/lib/iscsi/nodes/.dracut":
         module("iscsi")
         check(regular(entry) == b"", "unexpected iSCSI native placeholder")

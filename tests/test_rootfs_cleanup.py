@@ -326,6 +326,54 @@ class BootReaderTest(unittest.TestCase):
             self.audit(cpio(members), dict(root, **{name: modified}))
         self.assertNotIn("SECRET-FIXTURE", str(exc.exception))
 
+    def test_native_account_backups_are_scoped_and_credential_free(self):
+        base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd\nsystemd-sysusers\n"))
+        passwd = b"systemd-network:x:998:998:network:/run/systemd:/usr/sbin/nologin\n"
+        group = b"root:x:0:\nadm:x:4:\nsystemd-network:x:998:\n"
+        current = [file_member("etc/passwd", passwd), file_member("etc/group", group)]
+        # Current databases intentionally remain unreviewed; only backups pass.
+        members = base + current + [file_member("etc/passwd-", passwd),
+                                    file_member("etc/group-", group)]
+        root = {"etc/passwd": passwd, "etc/group": group}
+        reports = []
+        with self.assertRaises(BootAuditError) as exc:
+            self.audit(cpio(members), root, lambda rule, detail: reports.append((rule, detail)))
+        self.assertEqual(exc.exception.total, 2)
+        self.assertEqual([r for r, _ in reports], ["C04.06-E08", "C04.06-E08"])
+        for name, value in (
+            ("etc/passwd-", passwd.replace(b":x:", b":!$6$SECRET-FIXTURE:")),
+            ("etc/passwd-", passwd.replace(b"998:998", b"0:0")),
+            ("etc/passwd-", passwd.replace(b"/usr/sbin/nologin", b"/bin/bash")),
+            ("etc/passwd-", passwd.replace(b"/run/systemd", b"/home/private")),
+            ("etc/passwd-", passwd.replace(b"systemd-network", b"local-user")),
+            ("etc/passwd-", passwd + passwd),
+            ("etc/group-", group.replace(b"adm:x:4:", b"adm:x:4:local-user")),
+            ("etc/group-", group.replace(b"adm:x:4:", b"adm:x:0:")),
+            ("etc/group-", group.replace(b"adm:x:4:", b"adm:SECRET-FIXTURE:4:")),
+            ("etc/group-", group.replace(b"adm:x:4:", b"adm:x:1000:")),
+        ):
+            with self.subTest(path=name):
+                variant = [m for m in members if m[0] != name] + [file_member(name, value)]
+                reports.clear()
+                with self.assertRaises(BootAuditError) as exc:
+                    self.audit(cpio(variant), root, lambda rule, detail: reports.append((rule, detail)))
+                self.assertEqual(exc.exception.total, 3)
+                self.assertNotIn("SECRET-FIXTURE", str(exc.exception) + "\n".join(exc.exception.findings))
+                self.assertFalse(any(name in detail for _, detail in reports))
+        for altered_root in ({}, dict(root, **{"etc/passwd": passwd.replace(b"network:", b"other:")}),
+                             dict(root, **{"etc/group": group + group})):
+            with self.assertRaises(BootAuditError) as exc:
+                self.audit(cpio(members), altered_root)
+            self.assertGreater(exc.exception.total, 2)
+        for bad in (link_member("etc/passwd-", b"/etc/passwd"), file_member("etc/passwd-", passwd, links=2)):
+            with self.assertRaises(BootAuditError) as exc:
+                self.audit(cpio([m for m in members if m[0] != bad[0]] + [bad]), root)
+            self.assertEqual(exc.exception.total, 3)
+        with self.assertRaises(BootAuditError) as exc:
+            self.audit(cpio(dracut_members() + current + [file_member("etc/passwd-", passwd)]), root)
+        self.assertIn("account backup native module missing", "\n".join(exc.exception.findings))
+
     def test_boot_reader_does_not_modify_image(self):
         raw = gzip.compress(cpio(dracut_members()))
         self.path.write_bytes(raw)
