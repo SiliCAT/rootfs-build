@@ -165,6 +165,45 @@ def active(data):
             if line.strip() and not line.lstrip().startswith(("#", ";"))]
 
 
+def audit_shadow(entry, modules, report=None):
+    """C04.06-E02: audit image-local shadow without logging account data."""
+    prefix = "C04.06-E02 etc/shadow"
+    # Parse bytes using LF only. Never echo malformed lines or password fields.
+    try:
+        data = regular(entry)
+    except BootError:
+        raise BootError(prefix + ": malformed file (expected bounded single-link regular file)") from None
+    lines = data.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    check(bool(lines), prefix + ": malformed empty file")
+    seen = set()
+    unprovisioned = False
+    for number, line in enumerate(lines, 1):
+        where = prefix + " line %d: " % number
+        fields = line.split(b":")
+        check(len(fields) == 9 and all(32 <= ch <= 126 for ch in line),
+              where + "malformed record")
+        user, password = fields[:2]
+        check(re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_.-]*\$?", user)
+              and all(re.fullmatch(rb"(?:[0-9]+|-1)?", value) for value in fields[2:]),
+              where + "malformed account or aging field")
+        check(user not in seen, where + "malformed duplicate account")
+        seen.add(user)
+        if re.fullmatch(rb"[!*]+", password):
+            continue
+        if password == b"!unprovisioned":
+            check(user == b"root" and "systemd-sysusers" in modules,
+                  where + "exact-unprovisioned outside native root/module scope")
+            unprovisioned = True
+            continue
+        check(bool(password), where + "empty password field")
+        raise BootError(where + "unreviewed credential field")
+    # Report only after every record has passed, not merely the root record.
+    if unprovisioned and report is not None:
+        report("C04.06-E02", "etc/shadow (native root unprovisioned marker; all records accepted)")
+
+
 def audit_image(path, root_data, hosts, report=None):
     """Audit known identity/configuration namespaces; return inventory count.
 
@@ -245,9 +284,7 @@ def audit_image(path, root_data, hosts, report=None):
             expected = {"var/run": (b"../run", b"/run"), "var/lock": (b"../run/lock", b"/run/lock")}[name]
             check(kind == stat.S_IFLNK and bytes(data) in expected, "unexpected runtime link: " + name)
         elif name == "etc/shadow":
-            lines = regular(entry).decode("utf-8").splitlines()
-            check(all(len(line.split(":")) == 9 and re.fullmatch(r"[!*]+", line.split(":")[1])
-                      for line in lines), "startup shadow contains usable credential")
+            audit_shadow(entry, modules, report)
         elif name.startswith(("etc/", "usr/etc/", "var/", "run/", "root/", "home/", "tmp/")) and kind != stat.S_IFDIR:
             # Do not bless an arbitrary rootfs copy: the rootfs may itself
             # contain a configuration the current common rules do not inspect.

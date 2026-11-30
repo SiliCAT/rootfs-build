@@ -93,7 +93,7 @@ class BootReaderTest(unittest.TestCase):
             ("etc/cmdline.d/99-host.conf", b"root=nbd:192.0.2.2:ROOTFS\n", "embedded boot arguments"),
             ("etc/cmdline.d/99-host.conf", b"rd.iscsi.password=secret\n", "embedded boot arguments"),
             ("etc/fstab", b"UUID=fixture / xfs defaults 0 0\n", "nonempty startup identity"),
-            ("etc/shadow", b"root:$6$secret:0:0:99999:7:::\n", "usable credential"),
+            ("etc/shadow", b"root:$6$secret:0:0:99999:7:::\n", "unreviewed credential field"),
             ("etc/hostid", b"\x00\x01", "forbidden startup"),
             ("etc/nbdtab", b"nbd0 fixture ROOTFS\n", "forbidden startup"),
             ("etc/ssh/ssh_host_rsa_key", b"private key", "forbidden startup"),
@@ -167,6 +167,55 @@ class BootReaderTest(unittest.TestCase):
             self.audit(cpio(dracut_members() + [file_member(name, body)]))
         with self.assertRaisesRegex(BootError, "unreviewed embedded boot arguments"):
             self.audit(cpio(members + [file_member("etc/cmdline.d/other.conf", body)]))
+
+    def test_native_shadow_unprovisioned_evidence(self):
+        name = "etc/shadow"
+        members = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        members.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))
+        root = b"root:!unprovisioned:20336::::::\n"
+        locked = b"daemon:!*:20336::::::\nnobody:*:20336::::::\n"
+        reports = []
+        report = lambda rule, detail: reports.append((rule, detail))
+        self.audit(cpio(members + [file_member(name, root + locked)]), report=report)
+        self.assertEqual(reports, [("C04.06-E02",
+                         "etc/shadow (native root unprovisioned marker; all records accepted)")])
+        reports.clear()
+        self.audit(cpio(members), report=report)
+        self.audit(cpio(dracut_members() + [file_member(name, b"root:!!:20336::::::\n" + locked)]),
+                   report=report)
+        self.assertEqual(reports, [])
+        # The known marker is scoped to root and the corresponding module.
+        with self.assertRaisesRegex(BootError, "outside native root/module scope"):
+            self.audit(cpio(dracut_members() + [file_member(name, root)]))
+        cases = (
+            (b"daemon:!unprovisioned:20336::::::\n", "outside native root/module scope"),
+            (b"root::20336::::::\n", "empty password field"),
+            (b"root:$6$SECRET-FIXTURE:20336::::::\n", "unreviewed credential field"),
+            (b"root:$y$SECRET-FIXTURE:20336::::::\n", "unreviewed credential field"),
+            (b"root:!$6$SECRET-FIXTURE:20336::::::\n", "unreviewed credential field"),
+            (b"root:!unprovisionedX:20336::::::\n", "unreviewed credential field"),
+            (b"root:!unprovisioned :20336::::::\n", "unreviewed credential field"),
+            (root + b"daemon:!$y$SECRET-FIXTURE:20336::::::\n", "line 2: unreviewed credential field"),
+            (root + b"root:!:20336::::::\n", "malformed duplicate account"),
+            (b"root:!:20336\n", "malformed record"),
+            (b":!:20336::::::\n", "malformed account"),
+            (b"root:!:SECRET-FIXTURE::::::\n", "malformed account or aging field"),
+            (b"root:!:\xff::::::\n", "malformed record"),
+            (b"root:!:20336::::::\r\n", "malformed record"),
+            (root + b"\n", "malformed record"),
+            (b"", "malformed empty file"),
+        )
+        for i, (body, error) in enumerate(cases):
+            with self.subTest(case=i):
+                with self.assertRaisesRegex(BootError, error) as exc:
+                    self.audit(cpio(members + [file_member(name, body)]), report=report)
+                self.assertNotIn("SECRET-FIXTURE", str(exc.exception))
+                self.assertEqual(reports, [])
+        for member in (file_member(name, root, links=2), link_member(name, b"/etc/other"),
+                       dir_member(name)):
+            with self.subTest(kind=member[1]), self.assertRaisesRegex(BootError, "malformed file"):
+                self.audit(cpio(members + [member]), report=report)
+        self.assertEqual(reports, [])
 
     def test_boot_reader_does_not_modify_image(self):
         raw = gzip.compress(cpio(dracut_members()))

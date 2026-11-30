@@ -37,7 +37,7 @@ R5 E02 依据 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut-sandbox-464983
 | ID | 对象 | 状态 |
 |---|---|---|
 | C04.06-E01 | dracut Btrfs 模块生成的内嵌驱动预加载参数 | 已实现，R5 E02 真实镜像单项验收通过 |
-| C04.06-E02 | initramfs shadow 原生未初始化凭据标记 | 候选；同版本 Debian 报告与原生源码支持，实际字段待受控核验 |
+| C04.06-E02 | initramfs shadow 原生未初始化凭据标记 | 条件式判据已实现；单元测试及真实字段验收待完成 |
 | C08.07-E01 | APT/DPKG 构建临时片段精确退出 | 已实现；R4 post-boot 实物观察通过，最终验收待完成 |
 | C06.02-E01 | Ceph rbdmap、状态目录 | 既有规则，新增 R4 实物观察 |
 | C06.04-E01 | NFS state 空文件 | 既有规则，新增 R4 实物观察 |
@@ -112,7 +112,7 @@ R4 E01 build.log 1144–1145 记录 T1-post-boot 删除 `tmp/mmdebstrap.apt.conf
 
 ## 10. C04.06-E02 — initramfs shadow 原生未初始化凭据标记
 
-**状态：候选。R5 E02 观察、同版本 Debian 缺陷记录及上游生成机制已确认；本轮实际 shadow 字段未知，不改变代码。**
+**状态：R5 E03 前置修订已实现条件式判据，待测试与真实镜像验收。** R5 E02 的实际 shadow 字段仍未知；同版本 Debian 缺陷记录及原生源码提供依据，不代替本项目实物。
 
 ### 实际观察与边界
 
@@ -120,7 +120,7 @@ E02 build.log 809、1037 行：正式 rootfs 的 C03.02 root 密码检查在 pre
 ```text
 [CLEAN][ERR] C04.06 initrd.img-6.12.118+deb13-amd64: startup shadow contains usable credential
 ```
-当前 `scripts/rootfs_boot.py:audit_image` 对 shadow 每行要求 9 字段且第二字段匹配 `[!*]+`。该错误同时涵盖字段数异常、空字段、非白名单标记、带锁散列等；错误文本不能证明已经发现可用密码。ZIP 不含 shadow，不能断言实际第二字段为某个值。
+E02 时的 `scripts/rootfs_boot.py:audit_image` 对 shadow 每行要求 9 字段且第二字段匹配 `[!*]+`。该错误同时涵盖字段数异常、空字段、非白名单标记、带锁散列等；错误文本不能证明已经发现可用密码。ZIP 不含 shadow，不能断言实际第二字段为某个值。
 
 ### 生产者、原生机制与同版本旁证
 
@@ -129,11 +129,23 @@ E02 build.log 809、1037 行：正式 rootfs 的 C03.02 root 密码检查在 pre
 - [Debian Bug #1108404](https://bugs.debian.org/1108404) 针对相同 dracut 106-6，记录生成的 root 密码字段 `!unprovisioned`，并有 Debian stable 实物复现。该报告还指出 emergency shell/early SSH 因 root 锁定受影响；107 的上游改进改变相关模块顺序并处理生成的 (g)shadow。此为旁证，不是本项目 E02 文件正文。
 - [shadow(5)](https://manpages.debian.org/bookworm/passwd/shadow.5.en.html) 区分空密码、锁定字段及 crypt 散列。带 ! 前缀的旧散列仍可能保留敏感凭据，不应被母版接受。
 
-### 候选判据与理由
+### 条件式判据与理由
 
 本轮建议在原有 `[!*]+` 判据之外，**仅**考虑 dracut 镜像 shadow 中的 root 精确标记 `!unprovisioned`，并要求模块清单包含 systemd-sysusers、记录结构合法、无重复账户、所有其他账户继续满足无散列锁定规则。标记不是密码散列；允许它不会自动解锁账户。无需以 rootfs 的 shadow 字节一致作为前提，因为二者有独立生产过程。不要扩大成任意 ! 开头或任意不可识别字符串，也不要允许空密码。正式 rootfs C03.02 的既有约束不变。若启用该条件，须在实际匹配时单独记录 C04.06-E02 正向证据，不输出字段原文或散列。
 
-下一轮取证可在 builder 内将字段分类为 exact-unprovisioned / locked-no-hash / empty / other / malformed，日志只输出分类与行号（不输出原始账户行或密码值）；正反例应覆盖精确 root 标记、普通锁定、其他账户出现该标记、无对应模块、空密码、普通及带锁散列、重复账户、非法字段数。不清理或重写启动镜像，不借此修复原生 emergency shell 问题；该能力是否需要单独修复属于产品决策。实际验证后再提升状态。系统软件包版本或生成逻辑变化需重审。
+E03 实现位于 `scripts/rootfs_boot.py:audit_shadow`，由 `audit_image` 在精确路径 etc/shadow 调用。按 LF 分割字节记录（允许末行有或无 LF），拒绝非可打印 ASCII、非九字段、空文件、空行、重复账号；账号采用 ASCII 常规 Linux 名称（字母或下划线起始，随后字母、数字、下划线、点、连字符，可选末尾美元符），七个老化/保留字段仅允许空、十进制数字或 -1。此为保守结构检查，不代表已检查所有账户权限、UID 或老化语义。普通锁定字段仍采用原有 `[!*]+`；仅 root 精确 `!unprovisioned` 且模块清单含 systemd-sysusers 时接受新标记。缺失 shadow 不新增要求。文件必须普通单链接且受配置长度上限约束。
+
+错误仅输出规则 ID、固定文件名、行号（若适用）及固定分类：malformed / empty / unreviewed / exact-unprovisioned outside native root/module scope。既不输出账户名，也不输出密码字段或整行。所有记录均通过后，若实际存在已认可的 root 标记，才生成 C04.06-E02 独立正向证据；普通锁定文件或缺失文件不生成该标记的正向证据。旧错误笼统称为 usable credential，现改为更准确的分类。
+
+新增测试 `tests/test_rootfs_cleanup.py:BootReaderTest.test_native_shadow_unprovisioned_evidence` 覆盖正例、缺失、普通锁定、其他账号/缺模块、空密码、普通与带锁散列、重复账户、异常结构、链接及诊断不泄露；额外验证后续记录失败不会产生误导性正向日志。预期总测试数 180，尚未执行。
+
+预期日志（示意，非实际验收）：
+
+```text
+[CLEAN][T1-POST-BOOT][C04.06-E02][OK] initrd.img-<版本>: etc/shadow (native root unprovisioned marker; all records accepted)
+```
+
+R5 E03 待补 Run ID 与实际证据。不清理或重写启动镜像，不改变正式 rootfs C03.02，不借此修复原生 emergency shell 问题；该能力是否需要单独修复属于产品决策。系统软件包版本或生成逻辑变化需重审。
 
 ## 11. 维护约定
 
