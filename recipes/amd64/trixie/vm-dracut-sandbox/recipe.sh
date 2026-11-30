@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# vm-dracut / Debian Trixie / native amd64 / Ceph client and guest tools.
+# vm-dracut-sandbox / Debian Trixie / native amd64 / Ceph client and guest tools.
 # Input: one absolute, real, writable, empty target directory.
 # The builder prepares dependencies and native amd64 or binfmt execution first.
 # This recipe owns the package set, system configuration and final cleanup.
@@ -15,7 +15,7 @@ Usage:
   recipe.sh TARGET_ROOT
   recipe.sh --help
 
-Build the vm-dracut Debian Trixie amd64 rootfs in TARGET_ROOT.
+Build the vm-dracut-sandbox Debian Trixie amd64 rootfs in TARGET_ROOT.
 Run as root with mmdebstrap and Debian archive keys already installed.
 TARGET_ROOT must be an absolute, real, writable, empty directory.
 The recipe accepts no other arguments and does not install builder dependencies.
@@ -28,7 +28,7 @@ EOF
 
 die()
 {
-    printf '[VM-DRACUT][ERR] %s\n' "${1:-unknown error}" >&2
+    printf '[VM-DRACUT-SANDBOX][ERR] %s\n' "${1:-unknown error}" >&2
     exit "${2:-1}"
 }
 
@@ -86,7 +86,7 @@ trap 'exit 143' TERM
 
 set -x
 export DEBIAN_FRONTEND=noninteractive
-printf '[VM-DRACUT 1/3] Checking builder prerequisites\n'
+printf '[VM-DRACUT-SANDBOX 1/3] Checking builder prerequisites\n'
 need_cmd mmdebstrap
 
 # Cleanup used by the post-mmdebstrap stage; the chroot hook has its own copy.
@@ -162,6 +162,7 @@ rsyslog
 logrotate
 xfsprogs
 btrfs-progs
+e2fsprogs
 bcache-tools
 lvm2
 thin-provisioning-tools
@@ -194,7 +195,7 @@ path-include=/usr/share/locale/locale.alias'
 # shellcheck disable=SC2090
 export VM_SANDBOX_BUILD_APT_CONFIG VM_SANDBOX_BUILD_DPKG_CONFIG
 
-printf '[VM-DRACUT 2/3] 运行 mmdebstrap：%s\n' "${TARGET_ROOT}"
+printf '[VM-DRACUT-SANDBOX 2/3] 运行 mmdebstrap：%s\n' "${TARGET_ROOT}"
 
 # Hook variables intentionally expand in the child hook shells.
 # shellcheck disable=SC2016
@@ -259,29 +260,30 @@ vhci_hcd
 EOF
 
     install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/modprobe.d/99-nbd-max.conf" <<EOF
-options nbd nbds_max=1
+options nbd nbds_max=6
 EOF
 
     install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/dracut.conf.d/90-universal-network.conf" <<EOF
 hostonly="no"
 hostonly_cmdline="no"
-add_dracutmodules+=" systemd-networkd network nfs kernel-network-modules "
-omit_dracutmodules+=" network-legacy network-manager connman "
-add_drivers+=" bridge bonding 8021q virtio_net virtio_pci "
-include_src+=(/etc/dracut.conf.d/vm-dracut/10-explicit-ip.conf)
+add_dracutmodules+=" systemd-networkd network nfs nbd kernel-network-modules shutdown "
+omit_dracutmodules+=" network-legacy network-manager connman busybox "
+add_drivers+=" bridge bonding 8021q virtio_net virtio_pci nbd xfs btrfs ext4 "
+install_items+=" /etc/modprobe.d/99-nbd-max.conf "
+include_src+=(/etc/dracut.conf.d/universal-network/10-explicit-ip.conf)
 include_target+=(/etc/systemd/network/zzzz-dracut-default.network.d/10-explicit-ip.conf)
-include_src+=(/etc/dracut.conf.d/vm-dracut/90-vm-dracut-ipv4.conf)
-include_target+=(/etc/systemd/system/systemd-networkd-wait-online.service.d/90-vm-dracut-ipv4.conf)
+include_src+=(/etc/dracut.conf.d/universal-network/90-dracut-ipv4.conf)
+include_target+=(/etc/systemd/system/systemd-networkd-wait-online.service.d/90-dracut-ipv4.conf)
 show_modules="yes"
 EOF
     # Keep generic ip=dhcp available while disabling implicit DHCP on devices
     # that do not match any command-line generated configuration.
-    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/dracut.conf.d/vm-dracut/10-explicit-ip.conf" <<EOF
+    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/dracut.conf.d/universal-network/10-explicit-ip.conf" <<EOF
 [Link]
 Unmanaged=yes
 EOF
     # An unnumbered uplink of a VLAN must not block an IPv4-ready VLAN.
-    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/dracut.conf.d/vm-dracut/90-vm-dracut-ipv4.conf" <<EOF
+    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/dracut.conf.d/universal-network/90-dracut-ipv4.conf" <<EOF
 [Service]
 ExecStart=
 ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --ipv4
@@ -430,13 +432,13 @@ for modules_dir in /lib/modules/*; do
     kernel_count=$((kernel_count + 1))
 done
 [ "${kernel_count}" -gt 0 ] || {
-    printf "[VM-DRACUT][ERR] no target kernels found\n" >&2
+    printf "[VM-DRACUT-SANDBOX][ERR] no target kernels found\n" >&2
     exit 95
 }
 
 package_audit=$(dpkg --audit)
 [ -z "${package_audit}" ] || {
-    printf "[VM-DRACUT][ERR] incomplete package configuration:\n%s\n" "${package_audit}" >&2
+    printf "[VM-DRACUT-SANDBOX][ERR] incomplete package configuration:\n%s\n" "${package_audit}" >&2
     exit 95
 }
 
@@ -481,7 +483,7 @@ EOF
 # 配方收尾：mmdebstrap 成功返回之后执行
 # ---------------------------------------------------------------------------
 
-echo "[VM-DRACUT 3/3] 严格配方收尾（构建期策略、唯一性、日志、history）"
+echo "[VM-DRACUT-SANDBOX 3/3] 严格配方收尾（构建期策略、唯一性、日志、history）"
 
 # Wait until mmdebstrap has finished its own service-policy handling.
 rm -f -- "${TARGET_ROOT}/usr/sbin/policy-rc.d"
@@ -508,5 +510,5 @@ clean_tree "${TARGET_ROOT}/home" history
 
 # The caller validates mount cleanup and archives only after successful return.
 # No runner module loading, image operations or archive creation belongs here.
-printf '[VM-DRACUT][DONE] recipe ready: %s\n' "${TARGET_ROOT}"
+printf '[VM-DRACUT-SANDBOX][DONE] recipe ready: %s\n' "${TARGET_ROOT}"
 exit 0

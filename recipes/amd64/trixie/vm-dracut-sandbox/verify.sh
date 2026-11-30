@@ -6,7 +6,7 @@ set -euo pipefail
     exit 2
 }
 root=$1
-fail() { printf '[VM-DRACUT VERIFY][ERR] %s\n' "$1" >&2; exit 95; }
+fail() { printf '[VM-DRACUT-SANDBOX VERIFY][ERR] %s\n' "$1" >&2; exit 95; }
 
 for path in etc/apt/apt.conf.d/90-vm-sandbox-build etc/apt/apt.conf.d/99mmdebstrap \
     etc/dpkg/dpkg.cfg.d/99mmdebstrap etc/build-meta usr/sbin/policy-rc.d \
@@ -19,7 +19,7 @@ done
 # These are dpkg format fields, not shell variables.
 # shellcheck disable=SC2016
 packages=$(chroot "$root" dpkg-query --show '--showformat=${binary:Package} ${db:Status-Status}\n')
-for package in dracut dracut-network nfs-common iproute2 ifupdown ceph-common qemu-guest-agent open-vm-tools linux-image-amd64; do
+for package in dracut dracut-network nfs-common nbd-client xfsprogs btrfs-progs e2fsprogs iproute2 ifupdown ceph-common qemu-guest-agent open-vm-tools linux-image-amd64; do
     awk -v wanted="$package" '
         { split($1, name, ":") }
         name[1]==wanted && $2=="installed" { found=1 }
@@ -35,6 +35,22 @@ for package in systemd-container incus-base apparmor apparmor-utils; do
         fail "excluded package must not be installed: $package"
     fi
 done
+
+# Check the actual package-owned client without connecting to any NBD server.
+[[ -f $root/usr/sbin/nbd-client && ! -L $root/usr/sbin/nbd-client && -x $root/usr/sbin/nbd-client ]] ||
+    fail 'full nbd-client binary is missing'
+chroot "$root" dpkg-query -S /usr/sbin/nbd-client | grep -Eq '^nbd-client(:amd64)?: /usr/sbin/nbd-client$' ||
+    fail 'nbd-client is not owned by the Debian package'
+[[ $(cat "$root/etc/modprobe.d/99-nbd-max.conf") == 'options nbd nbds_max=6' ]] ||
+    fail 'unexpected NBD device count configuration'
+for path in etc/dracut.conf.d/universal-network/10-explicit-ip.conf \
+    etc/dracut.conf.d/universal-network/90-dracut-ipv4.conf; do
+    [[ -f $root/$path && ! -L $root/$path ]] || fail "missing dracut configuration source: $path"
+done
+[[ $(cat "$root/etc/dracut.conf.d/universal-network/10-explicit-ip.conf") == $'[Link]\nUnmanaged=yes' ]] ||
+    fail 'unexpected explicit IP configuration'
+[[ $(cat "$root/etc/dracut.conf.d/universal-network/90-dracut-ipv4.conf") == $'[Service]\nExecStart=\nExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --ipv4' ]] ||
+    fail 'unexpected IPv4 wait-online configuration'
 
 # Version probes use local tools only; no cluster connection or device mapping.
 for tool in ceph rados rbd; do
@@ -141,8 +157,9 @@ host_keys=("$root"/etc/ssh/ssh_host_*)
 for path in usr/libexec/vm-dracut-preserve-netdev-mac \
     etc/systemd/system/systemd-networkd.service.d/90-vm-dracut-handoff.conf \
     etc/systemd/system/systemd-networkd-wait-online.service.d/90-vm-dracut-ipv4.conf \
+    etc/systemd/system/systemd-networkd-wait-online.service.d/90-dracut-ipv4.conf \
     etc/systemd/network/zzzz-dracut-default.network.d/10-explicit-ip.conf; do
     [[ ! -e $root/$path && ! -L $root/$path ]] || fail "unexpected real-root network override: $path"
 done
 "$(dirname -- "${BASH_SOURCE[0]}")/verify-initramfs.sh" "$root"
-printf '[VM-DRACUT VERIFY] Ceph client, package, locale, policy, cleanup and kernel checks passed\n'
+printf '[VM-DRACUT-SANDBOX VERIFY] Ceph and NBD clients, package, locale, policy, cleanup and kernel checks passed\n'

@@ -39,6 +39,44 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(target["recipe"], "recipes/amd64/trixie/vm-sandbox/recipe.sh")
         self.assertEqual(target["platform"], "linux/amd64")
 
+    def test_registered_vm_dracut_sandbox_target(self):
+        target = TARGET.resolve("amd64-trixie-vm-dracut-sandbox")
+        self.assertEqual(target["artifact_name"], "rootfs-trixie-amd64-vm-dracut-sandbox")
+        self.assertEqual(target["recipe"], "recipes/amd64/trixie/vm-dracut-sandbox/recipe.sh")
+        self.assertEqual(target["platform"], "linux/amd64")
+        with self.assertRaisesRegex(ValueError, "unknown target"):
+            TARGET.resolve("amd64-trixie-vm-dracut")
+
+    def test_dracut_sandbox_exports_boot_artifacts(self):
+        target_id = "amd64-trixie-vm-dracut-sandbox"
+        target = TARGET.resolve(target_id)
+        root = self.base / "rootfs"
+        output = self.base / "output"
+        output.mkdir()
+        (root / "boot").mkdir(parents=True)
+        for version in ("6.12-fixture-a", "6.12-fixture-b"):
+            (root / "lib/modules" / version).mkdir(parents=True)
+            for prefix in ("vmlinuz", "initrd.img"):
+                name = f"{prefix}-{version}"
+                (root / "boot" / name).write_bytes(name.encode())
+        report = output / f"{target['artifact_name']}.initramfs.txt"
+        with mock.patch.object(TARGET.subprocess, "run", return_value=mock.Mock(stdout=b"fixture report\n")) as run, \
+             mock.patch.object(TARGET, "export_rootfs_metadata") as metadata:
+            TARGET.export_metadata(target_id, root, output)
+        run.assert_called_once_with(
+            [str((REPOSITORY / target["recipe"]).with_name("verify-initramfs.sh")), str(root)],
+            check=True, stdout=TARGET.subprocess.PIPE)
+        self.assertEqual(report.read_bytes(), b"fixture report\n")
+        expected = [report.name]
+        for version in ("6.12-fixture-a", "6.12-fixture-b"):
+            for prefix in ("vmlinuz", "initrd.img"):
+                name = f"{prefix}-{version}"
+                self.assertEqual((output / name).read_bytes(), name.encode())
+                expected.append(name)
+        metadata.assert_called_once_with(target, root, output,
+                                         extra={"boot_files": expected},
+                                         additional_files=[output / name for name in expected])
+
     def test_registered_arm64_target_selects_native_arm_backend(self):
         resolved = TARGET.resolve("arm64-trixie-rpi-incusd")
         self.assertEqual(resolved["artifact_name"], "rootfs-trixie-arm64-rpi-incusd")

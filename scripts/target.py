@@ -60,7 +60,7 @@ def sha256(path):
 
 def export_metadata(target_id, root, output):
     target = resolve(target_id)
-    if target_id != "amd64-trixie-vm-dracut":
+    if target_id != "amd64-trixie-vm-dracut-sandbox":
         return export_rootfs_metadata(target, root, output)
 
     root = root.resolve(strict=True)

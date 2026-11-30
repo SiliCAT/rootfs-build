@@ -7,9 +7,9 @@ set -euo pipefail
 }
 root=$1
 export LC_ALL=C
-fail() { printf '[VM-DRACUT VERIFY][ERR] %s\n' "$*" >&2; exit 95; }
+fail() { printf '[VM-DRACUT-SANDBOX VERIFY][ERR] %s\n' "$*" >&2; exit 95; }
 
-required_drivers=(nfs bridge bonding 8021q virtio_net virtio_pci)
+required_drivers=(nfs nbd xfs btrfs ext4 bridge bonding 8021q virtio_net virtio_pci)
 other_drivers=(vmxnet3 e1000 e1000e hv_netvsc igb igc ixgbe i40e ice r8169 tg3 bnx2 bnx2x mlx4_en mlx5_core
     usbnet r8152 asix ax88179_178a)
 
@@ -25,12 +25,12 @@ for modules_dir in "$root"/lib/modules/*; do
     printf 'Kernel %s\n' "$version"
     modules=$(chroot "$root" lsinitrd -m "$initrd")
     printf '%s\n' "$modules"
-    for module in network nfs systemd-networkd kernel-network-modules; do
+    for module in network nfs nbd rootfs-block shutdown systemd-networkd kernel-network-modules; do
         grep -Fxq -- "$module" <<< "$modules" || fail "$version: missing dracut module $module"
     done
-    for module in network-legacy network-manager connman; do
+    for module in network-legacy network-manager connman busybox; do
         if grep -Fxq -- "$module" <<< "$modules"; then
-            fail "$version: unexpected networking backend $module"
+            fail "$version: unexpected dracut module $module"
         fi
     done
 
@@ -39,13 +39,33 @@ for modules_dir in "$root"/lib/modules/*; do
     for path in usr/lib/systemd/systemd-networkd usr/lib/systemd/systemd-network-generator \
         usr/lib/systemd/systemd-networkd-wait-online \
         etc/systemd/system/sysinit.target.wants/systemd-network-generator.service \
-        etc/systemd/system/systemd-networkd-wait-online.service.d/90-vm-dracut-ipv4.conf \
-        etc/systemd/network/zzzz-dracut-default.network.d/10-explicit-ip.conf; do
+        etc/systemd/system/systemd-networkd-wait-online.service.d/90-dracut-ipv4.conf \
+        etc/systemd/network/zzzz-dracut-default.network.d/10-explicit-ip.conf \
+        etc/modprobe.d/99-nbd-max.conf \
+        usr/lib/systemd/system-generators/dracut-nbd-generator; do
         grep -Fxq -- "$path" <<< "$paths" || fail "$version: missing $path"
     done
-    for tool in ip mount.nfs rpcbind rpc.statd; do
+    for tool in ip mount.nfs rpcbind rpc.statd nbd-client nbdroot; do
         grep -Eq "(^|/)${tool//./[.]}$" <<< "$paths" || fail "$version: missing $tool"
     done
+    # Verify that the complete client, not a BusyBox applet, was installed.
+    awk '$1 ~ /^-/ && $9 == "usr/sbin/nbd-client" { found=1 } END { exit !found }' <<< "$listing" ||
+        fail "$version: nbd-client is not a regular file at usr/sbin/nbd-client"
+    if grep -Eq '(^|/)busybox$' <<< "$paths"; then
+        fail "$version: BusyBox unexpectedly included in initramfs"
+    fi
+    grep -Eq '(^|/)90-parse-nbdroot[.]sh$' <<< "$paths" ||
+        fail "$version: missing NBD command-line parser"
+    nbd_config=$(chroot "$root" lsinitrd -f etc/modprobe.d/99-nbd-max.conf "$initrd")
+    [[ $nbd_config == 'options nbd nbds_max=6' ]] || fail "$version: unexpected NBD device count"
+    wait_config=$(chroot "$root" lsinitrd -f etc/systemd/system/systemd-networkd-wait-online.service.d/90-dracut-ipv4.conf "$initrd")
+    [[ $wait_config == $'[Service]\nExecStart=\nExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --ipv4' ]] ||
+        fail "$version: unexpected IPv4 wait-online configuration"
+    ip_config=$(chroot "$root" lsinitrd -f etc/systemd/network/zzzz-dracut-default.network.d/10-explicit-ip.conf "$initrd")
+    [[ $ip_config == $'[Link]\nUnmanaged=yes' ]] || fail "$version: unexpected explicit IP configuration"
+    if grep -Fxq 'etc/systemd/system/systemd-networkd-wait-online.service.d/90-vm-dracut-ipv4.conf' <<< "$paths"; then
+        fail "$version: old IPv4 configuration name remains"
+    fi
     if grep -Fxq 'etc/systemd/system/systemd-network-generator.service' <<< "$paths"; then
         fail "$version: rootfs generator mask leaked into the initramfs"
     fi

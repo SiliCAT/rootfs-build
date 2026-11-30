@@ -3,7 +3,7 @@
 版本：v0.4（明确各配方独立声明构建策略；原生 IQN 保留策略；实际构建验收待完成）  
 适用项目：`SiliCAT/rootfs-build`  
 审查基线：`ded9f89e32d3914730a8a39cc83393b634a3bd73`  
-适用范围：memini、schroot-maintenance、vm-dracut、vm-incusd、vm-sandbox、rpi-incusd，以及后续同类 Debian Trixie 母版配方。
+适用范围：memini、schroot-maintenance、vm-dracut-sandbox、vm-incusd、vm-sandbox、rpi-incusd，以及后续同类 Debian Trixie 母版配方。
 
 ## 1. 设计目标与强制原则
 
@@ -205,7 +205,7 @@ C04.01 暂定保留发行版安装期间生成的 IQN，与软件包版本解耦
 - C08.07 删除前须核实路径、文件类型、构建归属及期望内容；对新接入的构建专用片段采用精确内容匹配，拒绝未知内容、异常链接或无声明的删除。公共实现仅接受明确登记的受约束路径或保留的公共临时文件名，不接受任意路径删除清单；已知临时文件在最终验收必须不存在。重复执行时，已确认完成退出的缺失对象可 SKIP。不得因文件名包含 mmdebstrap、build 或配方名称就推断其临时性质。
 - 公共规则新增或放宽必须以实际构建取证、软件包原生语义及回归测试为依据；遇到未审查的默认配置或状态先拒绝发布，保留现场并诊断。不提前建立猜测性白名单，不对整目录或单个配方设置整体豁免。已确认的通用状态应回馈公共规则，未获证据不得自动删除或改写。
 
-**现有配方的差异示例（说明原则，并非要求统一取值）：** schroot-maintenance 保留禁用 APT 翻译索引的持久配置，其 DPKG 裁剪保留 copyright；当前 vm-dracut 使用仅构建期的 APT 翻译索引、Recommends、Suggests 设置，其 DPKG 裁剪范围不同。两者均应准确声明自己的策略，不能因迁移清理器而改变这些既有产品行为。
+**现有配方的差异示例（说明原则，并非要求统一取值）：** schroot-maintenance 保留禁用 APT 翻译索引的持久配置，其 DPKG 裁剪保留 copyright；当前 vm-dracut-sandbox 使用仅构建期的 APT 翻译索引、Recommends、Suggests 设置，其 DPKG 裁剪范围不同。两者均应准确声明自己的策略，不能因迁移清理器而改变这些既有产品行为。
 
 本节规定的是后续配方修订的共同参考标准，不意味着声明接口已全部实现。当前公共实现已有 ROOTFS_REQUIRED_PACKAGES、ROOTFS_BUILD_DPKG_OPTIONS 及构建授权机制；临时 APT 片段的统一声明/精确归属校验和 DPKG 片段逐字节校验仍须实现及回归验收。在统一机制可用前，可保留配方已有的精确内容核对和删除逻辑，禁止以宽松匹配或盲删代替。
 
@@ -225,7 +225,7 @@ C04.01 暂定保留发行版安装期间生成的 IQN，与软件包版本解耦
 
 schroot-maintenance 的运行期 `/usr/sbin/policy-rc.d` 迁移到实例初始化，不再属于母版构建。所有配方最终归档均应删除构建期策略；部署方在实例初始化阶段注入运行期 root:root 0755、`#!/bin/sh` 和 `exit 101` 的策略，之后才能执行可能触发服务启动的软件包操作。schroot-maintenance 的配方专属清理业务为零。
 
-memini、vm-incusd、vm-sandbox 暂无已确认必须保留的独有清理规则。rpi-incusd 的 root subid 清理迁入公共层；其固件配置/启动参数审查及 vm-dracut 镜像审查按实际产物类型纳入公共验收，而非先建立专属清理分支。产品需要的内核、DKMS、固件和服务 mask 属于构建业务，并非清理差异。
+memini、vm-incusd、vm-sandbox 暂无已确认必须保留的独有清理规则。rpi-incusd 的 root subid 清理迁入公共层；其固件配置/启动参数审查及 vm-dracut-sandbox 镜像审查按实际产物类型纳入公共验收，而非先建立专属清理分支。产品需要的内核、DKMS、固件和服务 mask 属于构建业务，并非清理差异。
 
 任何新增例外必须记录：规则 ID、适用范围、不能采用公共状态的原因、替代状态、验收证据、撤销或复审条件；未获批准不得跳过公共规则。
 
