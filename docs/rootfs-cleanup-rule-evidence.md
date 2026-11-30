@@ -1,6 +1,6 @@
 # Rootfs 公共清理规则证据与演化记录
 
-状态：初稿，R4 第一次真实迁移构建取证；2026-11-30。
+状态：R5 E02 实物取证，2026-11-30。
 上位规范：[Debian Trixie Rootfs 公共身份及状态清理技术规范](rootfs-common-cleanup-spec.md)。
 
 ## 1. 职责与维护原则
@@ -26,13 +26,18 @@
 | R3 schroot | fc999f3 | 46489352330 | CPIO fixture 与无内核回归通过；真实 dracut 未验收（前轮审核） |
 | R4 vm-dracut-sandbox E01 | ab133f9（本轮计划基线，ZIP 无独立产物引用记录） | [46493147461](https://github.com/SiliCAT/rootfs-build/actions/runs/46493147461) | 178 项测试通过，pre-boot、最终 dracut 和 post-boot 文件清理运行；C04.06 拒绝镜像，未进入 T2/verify/归档 |
 
+| R5 E02 vm-dracut-sandbox | 98df988（本轮计划基线，ZIP 无独立产物引用记录） | [46498351685](https://github.com/SiliCAT/rootfs-build/actions/runs/46498351685) | 179 项测试通过；dracut 106-6，C04.06-E01 真实匹配通过；shadow 检查阻断，未进入 T2/verify/归档 |
+
 R4 E01 依据用户提供的 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut-sandbox-46493147461-1.zip`。其中 build.log 为 `work/rootfs-build.EnhA7pcp/build.log`，以下行号按原始文件计数；该 ZIP 不含 initramfs、包版本清单或 artifact-reference.json。不得以此推断镜像实际文件正文或最终产品能力。CI 日志是观察证据，不是源文件或完整镜像的替代品。
+
+R5 E02 依据 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut-sandbox-46498351685-1.zip`，`work/rootfs-build.s6OODwGW/build.log` 1187 行，`workflow.log` 2012 行。ZIP 无 initramfs、shadow 正文及独立产物引用记录；不能从文件路径或计划基线推断完整产物验收。
 
 ## 3. 规则索引
 
 | ID | 对象 | 状态 |
 |---|---|---|
-| C04.06-E01 | dracut Btrfs 模块生成的内嵌驱动预加载参数 | 条件式判据已实现，单元测试及实物验收待完成 |
+| C04.06-E01 | dracut Btrfs 模块生成的内嵌驱动预加载参数 | 已实现，R5 E02 真实镜像单项验收通过 |
+| C04.06-E02 | initramfs shadow 原生未初始化凭据标记 | 候选；同版本 Debian 报告与原生源码支持，实际字段待受控核验 |
 | C08.07-E01 | APT/DPKG 构建临时片段精确退出 | 已实现；R4 post-boot 实物观察通过，最终验收待完成 |
 | C06.02-E01 | Ceph rbdmap、状态目录 | 既有规则，新增 R4 实物观察 |
 | C06.04-E01 | NFS state 空文件 | 既有规则，新增 R4 实物观察 |
@@ -41,7 +46,7 @@ R4 E01 依据用户提供的 diagnostics ZIP `logs-rootfs-trixie-amd64-vm-dracut
 
 ## 4. C04.06-E01 — dracut 原生 Btrfs 驱动预加载参数
 
-**状态：R4 E01 时为候选；R5 E02 前置修订已实现基于源码的条件式判据。E01 实际正文仍未知；下一轮必须取得真实匹配日志。**
+**状态：R5 E02 真实镜像单项验收通过。** 原始 E01 正文未保存，但 E02 的实际镜像满足精确判据，确认 dracut 106-6 的本次产物适用。
 
 ### 观察
 
@@ -74,7 +79,14 @@ E01 ZIP 已重新检查，确实没有镜像或参数正文。Debian Sources 的
 [CLEAN][T1-POST-BOOT][C04.06-E01][OK] initrd.img-<版本>: etc/cmdline.d/00-btrfs.conf (exact native Btrfs pre-load; module present)
 ```
 
-下一轮实验编号 R5 E02，待补 Run ID、版本及实际日志。测试预期 179 项；当前未执行。
+R5 E02 实际结果：workflow.log 463 行专项测试 OK，815–817 行 179 tests / OK（13.551 秒）。build.log 1177–1180：
+```text
+[CLEAN][T1-POST-BOOT][C04.06][INFO] dracut=106-6
+[CLEAN][T1-POST-BOOT][C04.06][INFO] dracut-core=106-6
+[CLEAN][T1-POST-BOOT][C04.06][INFO] dracut-network=106-6
+[CLEAN][T1-POST-BOOT][C04.06-E01][OK] initrd.img-6.12.118+deb13-amd64: etc/cmdline.d/00-btrfs.conf (exact native Btrfs pre-load; module present)
+```
+这证明实际文件的类型、链接数、精确字节及模块关联符合判据；不是对生成者真实性的密码学证明，也不是整个镜像验收。后续影像仍被 shadow 检查拒绝。T2/最终 verify 及其他配方的复用验收待完成。
 
 ## 5. C08.07-E01 — 两份构建策略精确退出
 
@@ -98,6 +110,31 @@ R4 E01 build.log 1144–1145 记录 T1-post-boot 删除 `tmp/mmdebstrap.apt.conf
 
 本轮失败时日志已被 C09 清空，ZIP 中 apt/term.log 与 dpkg.log 为零字节。应考虑在清理之前将必要的非秘密诊断信息复制到 builder 侧日志；针对镜像拒绝对象记录路径、类别、版本及受控判定，禁止打印整份 cmdline 或凭据。现有失败保留机制不能保证 CI 上传完整根目录或镜像。本条不改变清理时序，也未新增取证代码。
 
-## 10. 维护约定
+## 10. C04.06-E02 — initramfs shadow 原生未初始化凭据标记
+
+**状态：候选。R5 E02 观察、同版本 Debian 缺陷记录及上游生成机制已确认；本轮实际 shadow 字段未知，不改变代码。**
+
+### 实际观察与边界
+
+E02 build.log 809、1037 行：正式 rootfs 的 C03.02 root 密码检查在 pre-boot、post-boot 均 OK。911–947 行记录 dracut 的 systemd-sysusers 模块创建组及 root/系统用户（936 行为 root UID/GID 0）。1180 行 Btrfs 单项验收通过；1181 行：
+```text
+[CLEAN][ERR] C04.06 initrd.img-6.12.118+deb13-amd64: startup shadow contains usable credential
+```
+当前 `scripts/rootfs_boot.py:audit_image` 对 shadow 每行要求 9 字段且第二字段匹配 `[!*]+`。该错误同时涵盖字段数异常、空字段、非白名单标记、带锁散列等；错误文本不能证明已经发现可用密码。ZIP 不含 shadow，不能断言实际第二字段为某个值。
+
+### 生产者、原生机制与同版本旁证
+
+- [dracut 106: 60systemd-sysusers/module-setup.sh](https://github.com/dracut-ng/dracut/blob/106/modules.d/60systemd-sysusers/module-setup.sh) 安装 basic.conf 并执行 `systemd-sysusers --root="$initdir"`，在镜像自己的账户数据库中生成账户，不等同于复制正式 rootfs 的 shadow。
+- [systemd v257: src/sysusers/sysusers.c](https://github.com/systemd/systemd/blob/v257/src/sysusers/sysusers.c) 新建账户时，若未提供密码凭据，root 使用 PASSWORD_UNPROVISIONED，其他账户使用 PASSWORD_LOCKED_AND_INVALID；如提供凭据则可能写入实际密码数据。因此不能仅凭模块存在推断全部账户安全。
+- [Debian Bug #1108404](https://bugs.debian.org/1108404) 针对相同 dracut 106-6，记录生成的 root 密码字段 `!unprovisioned`，并有 Debian stable 实物复现。该报告还指出 emergency shell/early SSH 因 root 锁定受影响；107 的上游改进改变相关模块顺序并处理生成的 (g)shadow。此为旁证，不是本项目 E02 文件正文。
+- [shadow(5)](https://manpages.debian.org/bookworm/passwd/shadow.5.en.html) 区分空密码、锁定字段及 crypt 散列。带 ! 前缀的旧散列仍可能保留敏感凭据，不应被母版接受。
+
+### 候选判据与理由
+
+本轮建议在原有 `[!*]+` 判据之外，**仅**考虑 dracut 镜像 shadow 中的 root 精确标记 `!unprovisioned`，并要求模块清单包含 systemd-sysusers、记录结构合法、无重复账户、所有其他账户继续满足无散列锁定规则。标记不是密码散列；允许它不会自动解锁账户。无需以 rootfs 的 shadow 字节一致作为前提，因为二者有独立生产过程。不要扩大成任意 ! 开头或任意不可识别字符串，也不要允许空密码。正式 rootfs C03.02 的既有约束不变。若启用该条件，须在实际匹配时单独记录 C04.06-E02 正向证据，不输出字段原文或散列。
+
+下一轮取证可在 builder 内将字段分类为 exact-unprovisioned / locked-no-hash / empty / other / malformed，日志只输出分类与行号（不输出原始账户行或密码值）；正反例应覆盖精确 root 标记、普通锁定、其他账户出现该标记、无对应模块、空密码、普通及带锁散列、重复账户、非法字段数。不清理或重写启动镜像，不借此修复原生 emergency shell 问题；该能力是否需要单独修复属于产品决策。实际验证后再提升状态。系统软件包版本或生成逻辑变化需重审。
+
+## 11. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。
