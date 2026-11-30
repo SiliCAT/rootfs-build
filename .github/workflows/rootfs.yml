@@ -1,6 +1,17 @@
 name: Build rootfs
 
 on:
+  # Temporary R5 experiment CI: never trigger for main or other branches.
+  push:
+    branches:
+      - refactor/common-cleanup-migration
+    paths:
+      - '.github/workflows/rootfs.yml'
+      - '.github/workflows/rootfs-build.yml'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'targets/targets.json'
+      - 'recipes/amd64/trixie/vm-dracut-sandbox/**'
   workflow_dispatch:
     inputs:
       target:
@@ -20,11 +31,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: rootfs-${{ github.workflow }}-${{ inputs.target }}-${{ github.ref }}
+  group: rootfs-${{ github.workflow }}-${{ inputs.target || 'amd64-trixie-vm-dracut-sandbox' }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
     uses: ./.github/workflows/rootfs-build.yml
     with:
-      target: ${{ inputs.target }}
+      target: ${{ inputs.target || 'amd64-trixie-vm-dracut-sandbox' }}
