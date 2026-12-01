@@ -104,6 +104,7 @@ iproute2
 iputils-ping
 bind9-dnsutils
 netcat-openbsd
+openssh-client
 incus-client
 parted
 fdisk
