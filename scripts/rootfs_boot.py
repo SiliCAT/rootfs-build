@@ -430,17 +430,19 @@ def audit_gshadow(entry, entries, modules, root_data):
         seen.add(name)
         check(re.fullmatch(rb"[!*]+", password), where + "unreviewed credential field")
         check(not admins and not members, where + "unreviewed group grants")
-        for database in (current, original):
+        for label, database in (("image", current), ("rootfs", original)):
             matches = [r.split(b":") for r in database if r.split(b":", 1)[0] == name]
+            prefix = where + label + " group source: "
             check(len(matches) == 1 and len(matches[0]) == 4,
-                  where + "missing or ambiguous group source")
+                  prefix + "missing, ambiguous or malformed record")
             group = matches[0]
-            check(group[1] == b"x" and not group[3]
-                  and re.fullmatch(rb"(?:0|[1-9][0-9]{0,4})", group[2]),
-                  where + "unreviewed group source")
+            check(group[1] == b"x", prefix + "credential field not placeholder")
+            check(not group[3], prefix + "nonempty membership")
+            check(re.fullmatch(rb"(?:0|[1-9][0-9]{0,4})", group[2]),
+                  prefix + "malformed numeric identity")
             gid = int(group[2])
             check((gid <= 999 or gid == 65534) and ((gid == 0) == (name == b"root")),
-                  where + "unreviewed group identity")
+                  prefix + "unreviewed group identity")
     return len(rows)
 
 

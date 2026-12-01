@@ -226,6 +226,12 @@ E05 实际日志记录 systemd-sysusers 创建 root 和多个 Debian 系统账�
 
 C04.06-E09：核对 [systemd v257 sysusers.c](https://github.com/systemd/systemd/blob/v257/src/sysusers/sysusers.c#L835-L907)，新 gshadow 记录使用 PASSWORD_LOCKED_AND_INVALID，旧记录可保留，成员由独立机制处理。因此仅接受精确路径、普通单链接、systemd-sysusers 模块、合法唯一四字段记录、非空纯 !/* 锁定标记、无管理员及成员授予。每个组必须在镜像 group 与正式 rootfs group 中各有唯一合法系统组记录、x 占位、无成员、仅 root 可为 GID 0；动态 GID 不要求相等。当前 group 仍独立拒绝，故该判据不能使未知组整体通过。不输出正文或凭据。新增正反例测试，预计 187 项。实际 E07 待验证；若存在原生成员或源组缺失，继续取证而非放宽。passwd/group/cache 继续拒绝。
 
-## 16. 维护约定
+## 16. R5 E07 实物结果与 E08 安全取证
+
+[Run 46536530781](https://github.com/SiliCAT/rootfs-build/actions/runs/46536530781)，5a4d48fdde70af48c9141cbdb30069eb94e014c4，resolve/build 两个 job 共 2545 行。187 tests / OK (9.839s)。T1-PRE-BOOT 通过，E08 备份规则继续通过（group- 4 行、passwd- 1 行）；T1-POST-BOOT 仍有 4 issue(s), 4 reported, 0 omitted。gshadow 从 UNKNOWN 变为 REJECT，line 11: unreviewed group source；group、passwd、ld.so.cache 仍 UNKNOWN。仅诊断日志归档，未进入最终验收。
+
+E09 的原生来源判据不能凭现有日志判断究竟是镜像或正式 rootfs 的 group 凭据占位、成员列表还是数字字段不符合。systemd v257 sysusers.c 的 putgrent_with_members/putsgent_with_members 区分成员写入，不能假设正式 rootfs 与镜像成员相同。E07 日志明确显示 sysusers 创建原生组，而配方此前存在 sudo 成员修改；这不是实际失败行的归因证据。E08 将原复合检查拆为固定来源标签（image/rootfs）与固定原因分类，仍保留原先全部拒绝条件及首条失败语义，不输出账户名、字段值、成员名或凭据。新增双来源反例测试，预计 188 tests。下一轮按实际分类调查原生组定义和成员授权，禁止直接忽略 rootfs 成员。其他未知对象继续拒绝。
+
+## 17. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。

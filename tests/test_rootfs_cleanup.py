@@ -356,6 +356,30 @@ class BootReaderTest(unittest.TestCase):
             self.audit(cpio(base + [link_member("etc/gshadow", b"/etc/group")]), root)
         self.assertEqual(exc.exception.total, 2)
 
+    def test_gshadow_source_diagnostics_do_not_expose_record_fields(self):
+        base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))
+        good = b"daemon:x:1:\n"
+        for side in ("image", "rootfs"):
+            for bad, reason in (
+                (b"daemon:SECRET-FIXTURE:1:\n", "credential field not placeholder"),
+                (b"daemon:x:1:SECRET-FIXTURE\n", "nonempty membership"),
+                (b"daemon:x:SECRET-FIXTURE:\n", "malformed numeric identity"),
+                (b"daemon:x:1000:\n", "unreviewed group identity"),
+                (b"", "missing, ambiguous or malformed record"),
+            ):
+                with self.subTest(side=side, reason=reason):
+                    image = bad if side == "image" else good
+                    root = bad if side == "rootfs" else good
+                    with self.assertRaises(BootAuditError) as exc:
+                        self.audit(cpio(base + [file_member("etc/group", image),
+                                               file_member("etc/gshadow", b"daemon:!*::\n")]),
+                                   {"etc/group": root})
+                    self.assertEqual(exc.exception.total, 2)
+                    findings = "\n".join(exc.exception.findings)
+                    self.assertIn(side + " group source: " + reason, findings)
+                    self.assertNotIn("SECRET-FIXTURE", findings)
+
     def test_native_account_backups_are_scoped_and_credential_free(self):
         base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
         base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd\nsystemd-sysusers\n"))
