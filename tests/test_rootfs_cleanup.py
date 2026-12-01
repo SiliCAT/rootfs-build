@@ -356,6 +356,33 @@ class BootReaderTest(unittest.TestCase):
             self.audit(cpio(base + [link_member("etc/gshadow", b"/etc/group")]), root)
         self.assertEqual(exc.exception.total, 2)
 
+    def test_gshadow_native_sudo_rootfs_membership_is_not_image_grant(self):
+        base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))
+        image = b"sudo:x:27:\n"
+        shadow = b"sudo:!*::\n"
+        root = {"etc/group": b"sudo:x:27:localuser\n",
+                "etc/passwd": b"localuser:x:1000033:1000033::/home/localuser:/bin/bash\n"}
+        reports = []
+        with self.assertRaises(BootAuditError) as exc:
+            self.audit(cpio(base + [file_member("etc/group", image), file_member("etc/gshadow", shadow)]),
+                       root, lambda rule, detail: reports.append(rule))
+        self.assertEqual(exc.exception.total, 1)
+        self.assertEqual(reports, ["C04.06-E09"])
+        for g, sh, source in (
+            (image, shadow, dict(root, **{"etc/group": b"sudo:x:27:localuser,localuser\n"})),
+            (image, shadow, dict(root, **{"etc/group": b"sudo:x:28:localuser\n"})),
+            (image, shadow, dict(root, **{"etc/passwd": b""})),
+            (image, shadow, dict(root, **{"etc/passwd": root["etc/passwd"].replace(b"1000033:", b"0:", 1)})),
+            (b"sudo:x:27:localuser\n", shadow, root),
+            (image, b"sudo:!*::localuser\n", root),
+            (b"sudo:x:28:\n", shadow, root),
+        ):
+            with self.subTest():
+                with self.assertRaises(BootAuditError) as exc:
+                    self.audit(cpio(base + [file_member("etc/group", g), file_member("etc/gshadow", sh)]), source)
+                self.assertEqual(exc.exception.total, 2)
+
     def test_gshadow_source_diagnostics_do_not_expose_record_fields(self):
         base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
         base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))

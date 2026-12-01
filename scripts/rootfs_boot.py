@@ -437,7 +437,28 @@ def audit_gshadow(entry, entries, modules, root_data):
                   prefix + "missing, ambiguous or malformed record")
             group = matches[0]
             check(group[1] == b"x", prefix + "credential field not placeholder")
-            check(not group[3], prefix + "nonempty membership")
+            if group[3]:
+                # Debian's native sudo group (27) is independently created in
+                # the initramfs. A rootfs-only grant is not an image grant.
+                check(label == "rootfs" and name == b"sudo" and group[2] == b"27",
+                      prefix + "nonempty membership")
+                image_group = [r.split(b":") for r in current if r.split(b":", 1)[0] == name]
+                check(image_group == [[b"sudo", b"x", b"27", b""]],
+                      prefix + "sudo image identity differs")
+                users = group[3].split(b",")
+                check(len(set(users)) == len(users) and all(
+                    re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_.-]*\$?", u) for u in users),
+                    prefix + "malformed rootfs membership")
+                passwd = root_data("etc/passwd")
+                check(passwd is not None, prefix + "rootfs member database missing")
+                for user in users:
+                    matches = [r.split(b":") for r in passwd.split(b"\n")
+                               if r.split(b":", 1)[0] == user]
+                    check(len(matches) == 1 and len(matches[0]) == 7
+                          and matches[0][1] == b"x"
+                          and re.fullmatch(rb"[1-9][0-9]{0,9}", matches[0][2])
+                          and 1000 <= int(matches[0][2]) < 4294967295,
+                          prefix + "unreviewed rootfs member identity")
             check(re.fullmatch(rb"(?:0|[1-9][0-9]{0,4})", group[2]),
                   prefix + "malformed numeric identity")
             gid = int(group[2])

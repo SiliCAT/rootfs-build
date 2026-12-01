@@ -232,6 +232,12 @@ C04.06-E09：核对 [systemd v257 sysusers.c](https://github.com/systemd/systemd
 
 E09 的原生来源判据不能凭现有日志判断究竟是镜像或正式 rootfs 的 group 凭据占位、成员列表还是数字字段不符合。systemd v257 sysusers.c 的 putgrent_with_members/putsgent_with_members 区分成员写入，不能假设正式 rootfs 与镜像成员相同。E07 日志明确显示 sysusers 创建原生组，而配方此前存在 sudo 成员修改；这不是实际失败行的归因证据。E08 将原复合检查拆为固定来源标签（image/rootfs）与固定原因分类，仍保留原先全部拒绝条件及首条失败语义，不输出账户名、字段值、成员名或凭据。新增双来源反例测试，预计 188 tests。下一轮按实际分类调查原生组定义和成员授权，禁止直接忽略 rootfs 成员。其他未知对象继续拒绝。
 
-## 17. 维护约定
+## 17. R5 E08 实物结果与 E09 隔离判据
+
+[Run 46547544751](https://github.com/SiliCAT/rootfs-build/actions/runs/46547544751)，8b3bacf，两个 job 共 2546 行，188 tests / OK (11.899s)，T1-PRE-BOOT 通过，4 issues 全部报告，只有诊断归档。gshadow 明确拒绝 rootfs group source: nonempty membership。两个历史备份仍通过。E08 日志同时记录配方 usermod -a -G sudo 及 sysusers 独立创建 sudo GID 27；尚不能证明失败行就是 sudo。dracut 106 [60systemd-sysusers](https://github.com/dracut-ng/dracut/blob/106/modules.d/60systemd-sysusers/module-setup.sh) 安装 basic.conf 并以 --root="$initdir" 执行；systemd v257 putgrent_with_members/putsgent_with_members 仅合并当前数据库及 sysusers 成员定义，不读取正式 rootfs 的组成员。
+
+仅针对已观察到的 Debian 原生 sudo 固定 GID 27 建立条件式隔离判据：镜像 group 必须精确为 sudo:x:27:，gshadow 仍须锁定且无管理员/成员；正式 rootfs sudo GID 27 的非空成员须为合法唯一名称，每个成员须有唯一七字段 rootfs passwd 记录、x 占位及非系统非零 UID。其他组仍拒绝非空成员，镜像内任何成员仍拒绝。此规则不批准正式系统的权限策略，也不放行当前 group/passwd 文件；不输出成员或凭据。新增正反例，预计 189 tests，真实 E09 待验证。
+
+## 18. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。
