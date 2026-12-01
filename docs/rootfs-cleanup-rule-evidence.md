@@ -2,7 +2,7 @@
 
 > **历史记录：** R5 E01–E11 的审计探索保留供追溯。C04.06 已取消，相关准入判据及测试不再是清理器要求；现行规则见 [公共清理规则](rootfs-cleanup-rules.md) 和 [产物观察报告](rootfs-inventory-report.md)。
 
-状态：R5 E03 实物取证及 E04 批量取证机制，2026-11-30。
+状态：R7 阶段性收尾，2026-12-01。R5 内容为历史记录，现行构建验收见末节。
 上位规范：[Debian Trixie Rootfs 公共身份及状态清理技术规范](rootfs-common-cleanup-spec.md)。
 
 ## 1. 职责与维护原则
@@ -252,3 +252,23 @@ E09 的原生来源判据不能凭现有日志判断究竟是镜像或正式 roo
 ## R5 E10 实物结果与 E11 原生 users 组隔离
 
 [Run 46572597319](https://github.com/SiliCAT/rootfs-build/actions/runs/46572597319)，HEAD 69c9626a6d95ed2d85e92932982ca0fb7ac521a7，两个 job 共 2548 行；190 tests，10.521s；T1-PRE-BOOT 通过，C04.06 4 issue(s), 4 reported, 0 omitted；仅诊断日志产物。gshadow 第22行明确为 rootfs group source: nonempty membership; native group class=users。日志独立确认 sysusers 创建 users GID 100。上游 [systemd v257 basic.conf.in](https://github.com/systemd/systemd/blob/v257/sysusers.d/basic.conf.in) 明确将 users 定义为普通用户默认组；配方使用 adduser 创建非系统用户。无需推断具体成员身份。E11 仅扩展既有 sudo 隔离判据至精确 users:100，保持镜像无成员、gshadow 无授权且锁定、正式系统成员唯一合法并对应非系统 passwd 记录；其他组仍拒绝。新增同等正反例，预期191 tests。诊断测试改用错误 GID 保持原生分类拒绝覆盖。passwd/group/cache 仍独立拒绝。
+
+## R5 E11 终止与 R6 业务收敛
+
+[Run 46579855694](https://github.com/SiliCAT/rootfs-build/actions/runs/46579855694)，提交 d933c6c97589c7c66de1e9c5a9e64f1a5715938f，191 项测试通过，最终 dracut 生成成功；T1-POST-BOOT 被 C04.06 对 group、gshadow、ld.so.cache、passwd 的四项审计发现阻断。未进入 T2 或归档。该实验并不证明这些原生对象被构建环境污染。
+
+经业务重新定案，57 项历史业务收敛为 33 条清理规则、20 项独立只读观察、2 项归还配方（C08.01/C08.05）、1 项原生 IQN 保留（C04.01）和 1 项取消删除（C06.08）。C04.06 审计取消，不再实施镜像内部准入。2026-12-01 提交 7051cca4016f5cba4b0f8a41b43b0b6577485aa3 完成清理器收敛，删除 rootfs_boot.py，保留操作安全保护、T1/T2、实际清理结果复核及配方原有产品验收。临时目录清理延后至 T2，日志仅清理已知对象。
+
+## R7 阶段性构建验收记录（2026-12-01）
+
+| 配方 | 源码提交 | 实际构建 Run | 自动化测试 | 正式 Artifact ID | 结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| vm-dracut-sandbox | 7051cca4016f5cba4b0f8a41b43b0b6577485aa3 | [46600637774](https://github.com/SiliCAT/rootfs-build/actions/runs/46600637774) | 174/174 | 15463188906 | 成功 |
+| schroot-maintenance | dde413d7b9c2e5d1d2d788b3af7d3c7949465996 | [46601830700](https://github.com/SiliCAT/rootfs-build/actions/runs/46601830700) | 174/174 | 15464935134 | 成功 |
+| vm-dracut-incusd | 3bcf9255af068c7e9e3020ea63e4224b5cefdcbc | [46604909483](https://github.com/SiliCAT/rootfs-build/actions/runs/46604909483) | 179/179 | 15464604644 | 成功 |
+
+三个实际构建均通过清理、配方验收、归档、校验、产物上传和诊断记录导出。两个 Dracut 配方使用分段 T1，schroot 使用普通 T1；两个 Dracut 配方的 T2 均清除了 mmdebstrap 收尾重新生成的 APT lists/lock 和 lists/partial。新 Incus 配方实际执行 C06.01 删除 /var/lib/incus，并通过最终复核；保留 Ceph 客户端、rsyslog 和原有启动能力，八个服务 mask 全部通过验收。schroot 导出 232 个安装包、0 个内核；vm-dracut-incusd 导出 309 个安装包及目标内核 6.12.118+deb13-amd64 对应的启动文件。
+
+此次验收为构建及静态产品验收，不等于实际 NFS/NBD Root 启动、Incus 初始化或容器运行、Ceph 挂载等运行期验收。非阻断警告及部分物理网卡固件覆盖缺口保持既有范围。没有为这些警告增加清理业务。
+
+阶段性收尾恢复统一工作流的手动触发及直接 target 参数，保留新目标注册，不修改权限。未迁移的 memini、vm-incusd、vm-sandbox、rpi-incusd 仍使用原有独立清理逻辑。后续分别迁移；产物观察报告单独实施，不作为本阶段合并的前置条件。

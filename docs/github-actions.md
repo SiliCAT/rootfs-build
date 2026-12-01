@@ -3,6 +3,7 @@
 当前入口是 `.github/workflows/rootfs.yml`，在 Actions 页面显示为 **Build rootfs**。
 目前只有手动触发，在同一个 `target` 下拉列表中可选 `amd64-trixie-memini`、
 `amd64-trixie-schroot-maintenance`、`amd64-trixie-vm-incusd`、`amd64-trixie-vm-sandbox`
+、`amd64-trixie-vm-dracut-sandbox`、`amd64-trixie-vm-dracut-incusd`
 和 `arm64-trixie-rpi-incusd`，每次构建一个目标。
 统一调用共用构建工作流，不自动推送 Release 或发布环境。
 
@@ -32,6 +33,9 @@ artifact 上传身份；不将 GitHub token 传入构建容器。
 | `recipes/amd64/trixie/schroot-maintenance/recipe.sh` | schroot 离线维护工具环境 |
 | `recipes/amd64/trixie/vm-incusd/recipe.sh` | 独立的 Incus/来宾配方，包含仅构建期间生效的裁剪 |
 | `recipes/amd64/trixie/vm-sandbox/recipe.sh` | 独立的 Ceph 客户端/来宾配方，保留 Ceph Debian 默认策略 |
+| `recipes/amd64/trixie/vm-dracut-sandbox/recipe.sh` | Ceph 客户端与通用 dracut 网络启动 |
+| `recipes/amd64/trixie/vm-dracut-incusd/recipe.sh` | Incus、Ceph 客户端与通用 dracut 网络启动 |
+| `scripts/rootfs-cleanup.py` | 仅由已迁移配方主动调用的公共清理器 |
 | `recipes/arm64/trixie/rpi-incusd/recipe.sh` | 独立的树莓派/ZFS/Incus 配方，不包含实例 ARC 与 subordinate ID 策略 |
 | `scripts/raspi-firmware.py` | 验收目标 kernel/initrd 配对及 firmware 副本、DTB 集合 |
 
@@ -84,13 +88,14 @@ rootfs-trixie-amd64-memini.SHA256SUMS
 构建 schroot-maintenance、vm-incusd 或 vm-sandbox 时，文件名中的 `memini` 对应替换为各自名称。配方的 `verify.sh` 会在
 归档前自动执行，不需要给共用工作流添加设备专用步骤。
 schroot-maintenance 的构建记录中 `target_kernels` 为空，因为该配方使用宿主内核。
+两个 vm-dracut 配方还导出每个目标内核的 `vmlinuz-*`、`initrd.img-*` 及 `*.initramfs.txt`，供网络启动使用。
 rpi-incusd 对应 `rootfs-trixie-arm64-rpi-incusd` 前缀，同样输出五个文件；
 不额外创建启动分区或磁盘镜像。
 
 `packages.tsv` 记录最终安装的包、版本和架构，不包括仅残留配置的已卸载包。
 `build.json` 记录源码提交、运行链接、固定 builder、工具版本、目标内核、ZFS 包版本、
 产物摘要和构建时间，并明确 `boot_tested: false`。
-`SHA256SUMS` 覆盖其余四个文件。下载并展开 Actions artifact 后可执行：
+`SHA256SUMS` 覆盖其余四个基础文件及适用的额外启动文件。下载并展开 Actions artifact 后可执行：
 
 ```sh
 sha256sum --check rootfs-trixie-amd64-memini.SHA256SUMS

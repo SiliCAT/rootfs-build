@@ -5,7 +5,7 @@ set -eu
 # Input: one absolute, real, writable, empty target directory.
 # The builder prepares dependencies and native amd64 or binfmt execution first.
 # This recipe owns the package set, system configuration and native package operations.
-# The builder-side common cleanup owns identity/state convergence and audit.
+# The builder-side common cleanup owns approved identity/state cleanup.
 # It never creates an image, archives the result or mounts host kernel materials.
 # The caller must wait for successful completion before validation or archiving.
 
