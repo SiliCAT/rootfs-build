@@ -1,7 +1,7 @@
 name: Build rootfs
 
 on:
-  # Temporary R6-B regression CI: never trigger for main or other branches.
+  # Temporary new-recipe CI: never trigger for main or other branches.
   push:
     branches:
       - refactor/common-cleanup-migration
@@ -12,6 +12,7 @@ on:
       - 'tests/**'
       - 'targets/targets.json'
       - 'recipes/amd64/trixie/vm-dracut-sandbox/**'
+      - 'recipes/amd64/trixie/vm-dracut-incusd/**'
   workflow_dispatch:
     inputs:
       target:
@@ -25,17 +26,18 @@ on:
           - amd64-trixie-vm-incusd
           - amd64-trixie-vm-sandbox
           - amd64-trixie-vm-dracut-sandbox
+          - amd64-trixie-vm-dracut-incusd
           - arm64-trixie-rpi-incusd
 
 permissions:
   contents: read
 
 concurrency:
-  group: rootfs-${{ github.workflow }}-${{ inputs.target || 'amd64-trixie-schroot-maintenance' }}-${{ github.ref }}
+  group: rootfs-${{ github.workflow }}-${{ inputs.target || 'amd64-trixie-vm-dracut-incusd' }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
     uses: ./.github/workflows/rootfs-build.yml
     with:
-      target: ${{ inputs.target || 'amd64-trixie-schroot-maintenance' }}
+      target: ${{ inputs.target || 'amd64-trixie-vm-dracut-incusd' }}
