@@ -383,6 +383,24 @@ class BootReaderTest(unittest.TestCase):
                     self.audit(cpio(base + [file_member("etc/group", g), file_member("etc/gshadow", sh)]), source)
                 self.assertEqual(exc.exception.total, 2)
 
+    def test_gshadow_membership_diagnostic_uses_fixed_public_classes(self):
+        base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))
+        for name, gid, label in ((b"users", b"100", "users"),
+                                 (b"nogroup", b"65534", "nogroup"),
+                                 (b"PRIVATE-FIXTURE", b"123", "other")):
+            with self.subTest(label=label):
+                group = name + b":x:" + gid + b":"
+                with self.assertRaises(BootAuditError) as exc:
+                    self.audit(cpio(base + [file_member("etc/group", group + b"\n"),
+                                            file_member("etc/gshadow", name + b":!*::\n")]),
+                               {"etc/group": group + b"MEMBER-FIXTURE\n"})
+                self.assertEqual(exc.exception.total, 2)
+                findings = "\n".join(exc.exception.findings)
+                self.assertIn("native group class=" + label, findings)
+                self.assertNotIn("PRIVATE-FIXTURE", findings)
+                self.assertNotIn("MEMBER-FIXTURE", findings)
+
     def test_gshadow_source_diagnostics_do_not_expose_record_fields(self):
         base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
         base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))

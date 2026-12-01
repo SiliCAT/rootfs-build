@@ -441,7 +441,10 @@ def audit_gshadow(entry, entries, modules, root_data):
                 # Debian's native sudo group (27) is independently created in
                 # the initramfs. A rootfs-only grant is not an image grant.
                 check(label == "rootfs" and name == b"sudo" and group[2] == b"27",
-                      prefix + "nonempty membership")
+                      prefix + "nonempty membership; native group class=" +
+                      ({b"users": "users", b"nogroup": "nogroup",
+                        b"adm": "adm", b"systemd-journal": "systemd-journal",
+                        b"sudo": "sudo"}.get(name, "other")))
                 image_group = [r.split(b":") for r in current if r.split(b":", 1)[0] == name]
                 check(image_group == [[b"sudo", b"x", b"27", b""]],
                       prefix + "sudo image identity differs")

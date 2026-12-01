@@ -238,6 +238,10 @@ E09 的原生来源判据不能凭现有日志判断究竟是镜像或正式 roo
 
 仅针对已观察到的 Debian 原生 sudo 固定 GID 27 建立条件式隔离判据：镜像 group 必须精确为 sudo:x:27:，gshadow 仍须锁定且无管理员/成员；正式 rootfs sudo GID 27 的非空成员须为合法唯一名称，每个成员须有唯一七字段 rootfs passwd 记录、x 占位及非系统非零 UID。其他组仍拒绝非空成员，镜像内任何成员仍拒绝。此规则不批准正式系统的权限策略，也不放行当前 group/passwd 文件；不输出成员或凭据。新增正反例，预计 189 tests，真实 E09 待验证。
 
+## E09 实物结果与 E10 定界取证
+
+[Run 46561348574](https://github.com/SiliCAT/rootfs-build/actions/runs/46561348574)，d2f7aabc9f603d8a9c2cd13a57cb833ab3df7470；两个 job 共 2547 行，189 tests / OK (10.189s)。T1-PRE-BOOT 通过，备份规则继续通过，T1-POST-BOOT 4 issue(s), 4 reported, 0 omitted；gshadow 首个拒绝由 line 11 移至 line 22，仍为 rootfs group source: nonempty membership。原生 sudo 判据推进了检查，但不能据此认定整个数据库通过。实际 sysusers 日志显示固定组 users (100)、nogroup (65534) 等；生成日志顺序不是数据库行身份的充分证据。E10 仅在既有成员拒绝分支增加有限公开原生组分类（users/nogroup/adm/systemd-journal/sudo/other），不输出任意名称、成员或凭据，不改变任何放行条件。新增反例验证固定分类和隐私，预计 190 tests。下一轮以实际分类调查 Debian 原生来源；禁止按行号推断后直接放行。其他三个对象仍独立拒绝。仅诊断日志产物。
+
 ## 18. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。
