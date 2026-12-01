@@ -383,6 +383,33 @@ class BootReaderTest(unittest.TestCase):
                     self.audit(cpio(base + [file_member("etc/group", g), file_member("etc/gshadow", sh)]), source)
                 self.assertEqual(exc.exception.total, 2)
 
+    def test_gshadow_native_users_rootfs_membership_is_not_image_grant(self):
+        base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
+        base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))
+        image = b"users:x:100:\n"
+        shadow = b"users:!*::\n"
+        root = {"etc/group": b"users:x:100:localuser\n",
+                "etc/passwd": b"localuser:x:1000033:1000033::/home/localuser:/bin/bash\n"}
+        reports = []
+        with self.assertRaises(BootAuditError) as exc:
+            self.audit(cpio(base + [file_member("etc/group", image), file_member("etc/gshadow", shadow)]),
+                       root, lambda rule, detail: reports.append(rule))
+        self.assertEqual(exc.exception.total, 1)
+        self.assertEqual(reports, ["C04.06-E09"])
+        for g, sh, source in (
+            (image, shadow, dict(root, **{"etc/group": b"users:x:100:localuser,localuser\n"})),
+            (image, shadow, dict(root, **{"etc/group": b"users:x:101:localuser\n"})),
+            (image, shadow, dict(root, **{"etc/passwd": b""})),
+            (image, shadow, dict(root, **{"etc/passwd": root["etc/passwd"].replace(b"1000033:", b"0:", 1)})),
+            (b"users:x:100:localuser\n", shadow, root),
+            (image, b"users:!*::localuser\n", root),
+            (b"users:x:101:\n", shadow, root),
+        ):
+            with self.subTest():
+                with self.assertRaises(BootAuditError) as exc:
+                    self.audit(cpio(base + [file_member("etc/group", g), file_member("etc/gshadow", sh)]), source)
+                self.assertEqual(exc.exception.total, 2)
+
     def test_gshadow_membership_diagnostic_uses_fixed_public_classes(self):
         base = [m for m in dracut_members() if m[0] != "usr/lib/dracut/modules.txt"]
         base.append(file_member("usr/lib/dracut/modules.txt", b"base\nsystemd-sysusers\n"))
@@ -394,7 +421,7 @@ class BootReaderTest(unittest.TestCase):
                 with self.assertRaises(BootAuditError) as exc:
                     self.audit(cpio(base + [file_member("etc/group", group + b"\n"),
                                             file_member("etc/gshadow", name + b":!*::\n")]),
-                               {"etc/group": group + b"MEMBER-FIXTURE\n"})
+                               {"etc/group": (group.replace(b":100:", b":101:") if name == b"users" else group) + b"MEMBER-FIXTURE\n"})
                 self.assertEqual(exc.exception.total, 2)
                 findings = "\n".join(exc.exception.findings)
                 self.assertIn("native group class=" + label, findings)

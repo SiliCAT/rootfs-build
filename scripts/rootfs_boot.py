@@ -438,16 +438,17 @@ def audit_gshadow(entry, entries, modules, root_data):
             group = matches[0]
             check(group[1] == b"x", prefix + "credential field not placeholder")
             if group[3]:
-                # Debian's native sudo group (27) is independently created in
-                # the initramfs. A rootfs-only grant is not an image grant.
-                check(label == "rootfs" and name == b"sudo" and group[2] == b"27",
+                # Native sudo/users groups are independently created in the
+                # initramfs. A rootfs-only grant is not an image grant.
+                native_gid = {b"sudo": b"27", b"users": b"100"}.get(name)
+                check(label == "rootfs" and native_gid is not None and group[2] == native_gid,
                       prefix + "nonempty membership; native group class=" +
                       ({b"users": "users", b"nogroup": "nogroup",
                         b"adm": "adm", b"systemd-journal": "systemd-journal",
                         b"sudo": "sudo"}.get(name, "other")))
                 image_group = [r.split(b":") for r in current if r.split(b":", 1)[0] == name]
-                check(image_group == [[b"sudo", b"x", b"27", b""]],
-                      prefix + "sudo image identity differs")
+                check(image_group == [[name, b"x", native_gid, b""]],
+                      prefix + "native image identity differs")
                 users = group[3].split(b",")
                 check(len(set(users)) == len(users) and all(
                     re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_.-]*\$?", u) for u in users),

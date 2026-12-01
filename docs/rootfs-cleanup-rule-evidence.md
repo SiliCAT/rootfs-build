@@ -245,3 +245,8 @@ E09 的原生来源判据不能凭现有日志判断究竟是镜像或正式 roo
 ## 18. 维护约定
 
 后续每轮先补充实验索引及相关记录；有足够证据并完成评审后，同一规则变更应包含代码、正反例测试、证据记录和必要的上位规范修订。规则成立不等于所有目标已验收，记录覆盖范围与未验证边界。本文不是第二套可执行白名单；规范仍是权威要求，代码实现应与其一致。
+
+
+## R5 E10 实物结果与 E11 原生 users 组隔离
+
+[Run 46572597319](https://github.com/SiliCAT/rootfs-build/actions/runs/46572597319)，HEAD 69c9626a6d95ed2d85e92932982ca0fb7ac521a7，两个 job 共 2548 行；190 tests，10.521s；T1-PRE-BOOT 通过，C04.06 4 issue(s), 4 reported, 0 omitted；仅诊断日志产物。gshadow 第22行明确为 rootfs group source: nonempty membership; native group class=users。日志独立确认 sysusers 创建 users GID 100。上游 [systemd v257 basic.conf.in](https://github.com/systemd/systemd/blob/v257/sysusers.d/basic.conf.in) 明确将 users 定义为普通用户默认组；配方使用 adduser 创建非系统用户。无需推断具体成员身份。E11 仅扩展既有 sudo 隔离判据至精确 users:100，保持镜像无成员、gshadow 无授权且锁定、正式系统成员唯一合法并对应非系统 passwd 记录；其他组仍拒绝。新增同等正反例，预期191 tests。诊断测试改用错误 GID 保持原生分类拒绝覆盖。passwd/group/cache 仍独立拒绝。
