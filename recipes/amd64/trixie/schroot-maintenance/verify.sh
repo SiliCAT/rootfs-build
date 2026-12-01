@@ -13,7 +13,8 @@ audit=$(dpkg --audit)
 
 for tool in apt-get tar gzip parted partprobe fdisk sfdisk kpartx blkid \
     debugfs mdir xfs_db btrfs dump.f2fs fsck.erofs unsquashfs qemu-img \
-    smartctl nvme mdadm cryptsetup nbd-client iscsiadm showmount rpcinfo incus; do
+    smartctl nvme mdadm cryptsetup nbd-client iscsiadm showmount rpcinfo incus \
+    ssh scp sftp ssh-keygen; do
     command -v "$tool" >/dev/null || fail "missing tool: $tool"
 done
 [ "$(dpkg-query -W -f='${db:Status-Status}' incus-client)" = installed ] ||
