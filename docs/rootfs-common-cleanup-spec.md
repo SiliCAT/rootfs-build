@@ -1,5 +1,7 @@
 # Debian Trixie Rootfs 公共身份及状态清理技术规范
 
+> **历史规范：** 清理业务以 [33 条公共清理规则](rootfs-cleanup-rules.md) 为准，非清理观察以 [产物观察报告](rootfs-inventory-report.md) 为准。本文件保留历史设计和实现背景；其中旧的 VERIFY_ONLY、C04.06、未知对象拒绝及包数据库审计不再是公共清理器的执行要求。
+
 版本：v0.4（明确各配方独立声明构建策略；原生 IQN 保留策略；实际构建验收待完成）  
 适用项目：`SiliCAT/rootfs-build`  
 审查基线：`ded9f89e32d3914730a8a39cc83393b634a3bd73`  

@@ -1,5 +1,7 @@
 # Rootfs 公共清理规则证据与演化记录
 
+> **历史记录：** R5 E01–E11 的审计探索保留供追溯。C04.06 已取消，相关准入判据及测试不再是清理器要求；现行规则见 [公共清理规则](rootfs-cleanup-rules.md) 和 [产物观察报告](rootfs-inventory-report.md)。
+
 状态：R5 E03 实物取证及 E04 批量取证机制，2026-11-30。
 上位规范：[Debian Trixie Rootfs 公共身份及状态清理技术规范](rootfs-common-cleanup-spec.md)。
 

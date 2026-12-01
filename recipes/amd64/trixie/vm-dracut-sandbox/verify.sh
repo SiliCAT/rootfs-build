@@ -8,7 +8,7 @@ set -euo pipefail
 root=$1
 fail() { printf '[VM-DRACUT-SANDBOX VERIFY][ERR] %s\n' "$1" >&2; exit 95; }
 
-# Common identity, state and boot-image audit; no target code is executed here.
+# Common cleanup-result verification only; no target code is executed here.
 recipe_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 python3 "$recipe_dir/../../../../scripts/rootfs-cleanup.py" verify "$root"
 
