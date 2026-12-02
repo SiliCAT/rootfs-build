@@ -4,7 +4,9 @@
 
 以已通过 R6-A 构建验收的 vm-dracut-sandbox 为底本，独立维护本配方，不引入配方继承。保留原有 46 个显式软件包（包括 ceph-common、rsyslog、logrotate），仅新增 incus-base、apparmor、apparmor-utils，共 49 个显式包；不增加 systemd-container、ZFS、DKMS 或内核 headers 的显式安装业务。
 
-保留 rsyslog、qemu-guest-agent、open-vm-tools 的原有 mask，增加 incus.service、incus.socket、incus-user.socket、incus-user.service、incus-startup.service 五个 mask。安装阶段仍由 policy-rc.d 阻止常规服务启动；所有 mask 在最终 dracut 生成前设置。保留 Ceph 客户端原生用户、配置和 Debian 服务默认状态，不预置集群凭据。
+Incus 使用 Zabbly Debian 13 amd64 `lts-6.0` 软件源；仅显式安装 `incus-base`，由发行版依赖解析安装 `incus-client`。静态签名公钥 `zabbly.asc` 取自 [IncusOS 上游仓库](https://github.com/lxc/incus-os/blob/de4ffe34d92cfc04648533db60af3dd8085ed086/mkosi.sandbox/etc/apt/keyrings/zabbly.asc)，指纹为 `4EFC590696CB15B87C73A3AD82CC8797C838DCFD`（续期至 2030-08-17）。APT 签名信任限定于该仓库，pinning 限定 `incus-base` 和 `incus-client`；构建期验证已安装的匹配版本来自该 LTS 索引、至少 6.0.5，并记录完整版本。保留软件源及公钥，不锁定某次构建号。
+
+保留 rsyslog、qemu-guest-agent、open-vm-tools 的 mask，以及 incus.service、incus.socket、incus-user.socket、incus-user.service、incus-startup.service 和 incus-lxcfs.service 六个 Incus mask。安装阶段由 policy-rc.d 阻止常规服务启动；Zabbly 离线 postinst 完成原生 enable 后再 mask，不删除原生 Wants 或 Alias 链接（Issue #8 本配方局部实施）。不强制 enable static 单元。保留 Ceph 客户端原生用户、配置和 Debian 服务默认状态，不预置集群凭据。
 
 使用同一个公共清理器、T1-PRE-BOOT、T1-POST-BOOT 和 T2；C06.01 清除 /var/lib/incus，无需另写清理逻辑。部署阶段按实例需要配置存储、subordinate ID、解除 mask 并初始化 Incus。建议独立提供 Incus 数据存储，实际 NFS/NBD Root 上的 Incus 初始化与容器运行需单独实测，不属于构建成功的证明。
 

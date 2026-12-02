@@ -135,9 +135,39 @@ audit=$(chroot "$root" dpkg --audit)
 [[ -z $audit ]] || fail "incomplete package state: $audit"
 
 for unit in rsyslog.service qemu-guest-agent.service open-vm-tools.service \
-    incus.service incus.socket incus-user.socket incus-user.service incus-startup.service; do
+    incus.service incus.socket incus-user.socket incus-user.service incus-startup.service incus-lxcfs.service; do
     mask=$root/etc/systemd/system/$unit
     [[ -L $mask && $(readlink -- "$mask") == /dev/null ]] || fail "missing service mask: $unit"
+done
+
+# The source index is deliberately cleaned before final verification. The recipe
+# checks the signed index; here verify the retained key, installed versions and
+# the native activation links without starting any target services.
+cmp "$recipe_dir/zabbly.asc" "$root/etc/apt/keyrings/zabbly.asc" ||
+    fail 'unexpected Zabbly signing key'
+for package in incus-base incus-client; do
+    status=$(chroot "$root" dpkg-query -W -f='${db:Status-Status}' "$package")
+    [[ $status == installed ]] || fail "missing $package"
+    version=$(chroot "$root" dpkg-query -W -f='${Version}' "$package")
+    [[ $version == 1:6.0.*-debian13-* ]] || fail "unexpected $package version: $version"
+    chroot "$root" dpkg --compare-versions "$version" ge 1:6.0.5 ||
+        fail "unsupported $package version: $version"
+    printf '[VERIFY] Zabbly LTS: %s=%s\n' "$package" "$version"
+done
+[[ $(chroot "$root" dpkg-query -W -f='${Version}' incus-base) == $(chroot "$root" dpkg-query -W -f='${Version}' incus-client) ]] ||
+    fail 'Incus package versions differ'
+[[ -x $root/opt/incus/bin/incusd ]] || fail 'Zabbly incusd binary is missing'
+for link in multi-user.target.wants/rsyslog.service \
+    multi-user.target.wants/incus-lxcfs.service \
+    multi-user.target.wants/incus-startup.service \
+    sockets.target.wants/incus.socket \
+    sockets.target.wants/incus-user.socket; do
+    unit=${link##*/}
+    wants=/etc/systemd/system/$link
+    [[ -L $root$wants ]] || fail "missing native activation link: $link"
+    vendor=$(chroot "$root" readlink -e "/usr/lib/systemd/system/$unit")
+    enabled=$(chroot "$root" readlink -e "$wants")
+    [[ $enabled == "$vendor" ]] || fail "native activation link changed: $link"
 done
 
 # These are real package payloads: coreutils is extracted in the essential stage;

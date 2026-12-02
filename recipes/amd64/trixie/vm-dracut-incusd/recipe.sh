@@ -67,6 +67,9 @@ need_cmd cmp
 RECIPE_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 ROOTFS_CLEANUP=$(realpath -e -- "$RECIPE_DIR/../../../../scripts/rootfs-cleanup.py")
 export ROOTFS_CLEANUP
+ZABBLY_KEY="$RECIPE_DIR/zabbly.asc"
+[ -s "$ZABBLY_KEY" ] || die "missing Zabbly signing key" 90
+export ZABBLY_KEY
 
 [ "$(id -u)" -eq 0 ] || die 'this recipe must run as root' 1
 
@@ -195,6 +198,35 @@ EOF
   ' \
   --setup-hook='
     set -eux
+    # [INCUS] Scoped Zabbly 6.0 LTS repository; key copied from the reviewed recipe.
+    install -D -o 0 -g 0 -m 0644 "$ZABBLY_KEY" "$1/etc/apt/keyrings/zabbly.asc"
+    # mmdebstrap initially invokes host APT outside the target chroot.
+    # Embed the reviewed key for bootstrap so no host keyring path is needed.
+    {
+        cat <<EOF
+Enabled: yes
+Types: deb
+URIs: https://pkgs.zabbly.com/incus/lts-6.0
+Suites: trixie
+Components: main
+Architectures: amd64
+Signed-By:
+EOF
+        sed -e "s/^$/./" -e "s/^/ /" "$ZABBLY_KEY"
+    } > "$1/etc/apt/sources.list.d/zabbly-incus-lts-6.0.sources"
+    chmod 0644 "$1/etc/apt/sources.list.d/zabbly-incus-lts-6.0.sources"
+    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/apt/preferences.d/zabbly-incus" <<EOF
+Package: incus-base incus-client
+Pin: origin pkgs.zabbly.com
+Pin-Priority: 700
+
+Package: *
+Pin: origin pkgs.zabbly.com
+Pin-Priority: -1
+EOF
+  ' \
+  --setup-hook='
+    set -eux
     # [BUILD] Temporary service-start policy; removed by recipe finalization after mmdebstrap.
     # Block service starts during image build (postinst)
     install -D -o 0 -g 0 -m 0755 /dev/stdin "$1/usr/sbin/policy-rc.d" <<EOF
@@ -318,15 +350,17 @@ EOF
   ' \
   --customize-hook='
     set -eux
-    # [SYSTEMD] service policy (template defaults): always delete wants first, then mask
-    rm -f -- "$1/etc/systemd/system/multi-user.target.wants/rsyslog.service"
+    # Package installation has finished; keep the target-native keyring reference.
+    # The bootstrap source used the same key embedded in the DEB822 record.
+    sed -i "/^Signed-By:/,\$c\\Signed-By: /etc/apt/keyrings/zabbly.asc 4EFC590696CB15B87C73A3AD82CC8797C838DCFD" \
+        "$1/etc/apt/sources.list.d/zabbly-incus-lts-6.0.sources"
+
+    # [SYSTEMD] service policy (template defaults): mask, preserve native activation links
     install -d -o 0 -g 0 -m 0755 "$1/etc/systemd/system"
     ln -sf /dev/null "$1/etc/systemd/system/rsyslog.service"
 
     # Install guest tools but keep their services inactive in the template.
-    rm -f -- "$1/etc/systemd/system/multi-user.target.wants/qemu-guest-agent.service"
     ln -sf /dev/null "$1/etc/systemd/system/qemu-guest-agent.service"
-    rm -f -- "$1/etc/systemd/system/multi-user.target.wants/open-vm-tools.service"
     ln -sf /dev/null "$1/etc/systemd/system/open-vm-tools.service"
 
     # Keep Incus inactive until deployment; common C06.01 removes build state.
@@ -335,6 +369,7 @@ EOF
     ln -sf /dev/null "$1/etc/systemd/system/incus-user.socket"
     ln -sf /dev/null "$1/etc/systemd/system/incus-user.service"
     ln -sf /dev/null "$1/etc/systemd/system/incus-startup.service"
+    ln -sf /dev/null "$1/etc/systemd/system/incus-lxcfs.service"
 
   ' \
   --customize-hook='
@@ -346,6 +381,31 @@ export DEBIAN_FRONTEND=noninteractive
 # Both updates are required and run while policy-rc.d is still present.
 update-ca-certificates
 apt-get --error-on=any update
+
+# Verify the installed Incus LTS packages against the authenticated repository
+# while the APT indexes still exist. incus-client is a dependency, not an explicit package.
+for package in incus-base incus-client; do
+    status=$(dpkg-query -W -f="\${db:Status-Status}" "$package")
+    [ "$status" = installed ]
+    version=$(dpkg-query -W -f="\${Version}" "$package")
+    case "$version" in
+        1:6.0.*-debian13-*) : ;;
+        *) echo "[VM-DRACUT-INCUSD][ERR] unexpected $package version: $version" >&2; exit 95 ;;
+    esac
+    dpkg --compare-versions "$version" ge 1:6.0.5
+    records=$(LC_ALL=C apt-cache madison "$package")
+    printf "%s\n" "$records" | awk -F "|" -v wanted="$version" "
+        {
+            gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", \$2)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", \$3)
+            if (\$2 == wanted && \$3 == \"https://pkgs.zabbly.com/incus/lts-6.0 trixie/main amd64 Packages\") found=1
+        }
+        END { exit !found }
+    " || { echo "[VM-DRACUT-INCUSD][ERR] $package=$version not in Zabbly LTS index" >&2; exit 95; }
+    printf "[VM-DRACUT-INCUSD] Zabbly LTS: %s=%s\n" "$package" "$version"
+done
+[ "$(dpkg-query -W -f="\${Version}" incus-base)" = "$(dpkg-query -W -f="\${Version}" incus-client)" ]
+
 apt-mark manual "$@"
 
 # Package cleanup is required; every producer is checked without a pipeline.

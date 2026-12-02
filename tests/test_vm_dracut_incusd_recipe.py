@@ -94,6 +94,13 @@ raise SystemExit(int(os.environ.get("TEST_CLEANUP_RC", "0")))
         setup = "\n".join(self.hooks(c, "setup"))
         self.assertIn("etc/apt/apt.conf.d/90-rootfs-build", setup)
         self.assertNotIn("90-vm-sandbox-build", setup)
+        self.assertIn("https://pkgs.zabbly.com/incus/lts-6.0", setup)
+        self.assertIn("Signed-By:", setup)
+        self.assertIn("4EFC590696CB15B87C73A3AD82CC8797C838DCFD", "\n".join(self.hooks(c, "customize")))
+        self.assertIn("Package: incus-base incus-client", setup)
+        self.assertIn("Pin-Priority: -1", setup)
+        self.assertTrue(RECIPE.with_name("zabbly.asc").is_file())
+        self.assertNotIn("incus-client", include.split())
         for policy in ('options nbd nbds_max=6', 'network nfs nbd kernel-network-modules shutdown',
                        'network-legacy network-manager connman busybox',
                        'virtio_pci nbd xfs btrfs ext4',
@@ -107,14 +114,20 @@ raise SystemExit(int(os.environ.get("TEST_CLEANUP_RC", "0")))
         service = hooks[-5]
         for unit in ("rsyslog.service", "qemu-guest-agent.service", "open-vm-tools.service",
                      "incus.service", "incus.socket", "incus-user.socket", "incus-user.service",
-                     "incus-startup.service"):
+                     "incus-startup.service", "incus-lxcfs.service"):
             self.assertIn('ln -sf /dev/null "$1/etc/systemd/system/' + unit + '"', service)
-        self.assertIn('multi-user.target.wants/rsyslog.service', service)
+        self.assertNotIn('.target.wants/', service)
+        self.assertNotIn('systemctl disable', service)
+        self.assertIn('incus-lxcfs.service', VERIFY.read_text())
         self.assertIn('exit 101', '\n'.join(self.hooks(c, "setup")))
         self.assertIn("apt-get --error-on=any update", package)
         self.assertIn('apt-mark manual "$@"', package)
         self.assertLess(package.index("apt-mark manual"), package.index("apt-get autoremove"))
         self.assertIn("dpkg --audit", package)
+        self.assertIn("apt-cache madison", package)
+        self.assertIn("1:6.0.*-debian13-*", package)
+        self.assertIn("dpkg --compare-versions", package)
+        self.assertLess(package.index("apt-cache madison"), package.index("apt-get clean"))
         self.assertEqual(pre, 'python3 "$ROOTFS_CLEANUP" t1-pre-boot "$1"')
         self.assertIn('dracut --force --kver', boot)
         self.assertNotIn("apt-get", boot)
