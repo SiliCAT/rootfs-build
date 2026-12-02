@@ -34,7 +34,7 @@ CATALOG_LIMIT = 20
 BASE_WORKFLOW_TARGETS = {
     ".github/workflows/rootfs.yml": {
         "amd64-trixie-memini", "amd64-trixie-vm-incusd", "amd64-trixie-vm-sandbox",
-        "arm64-trixie-rpi-incusd",
+        # rpi-incusd now ships native dracut; legacy br-initrd is not compatible.
     },
     ".github/workflows/rootfs-vm-sandbox.yml": {"amd64-trixie-vm-sandbox"},
 }

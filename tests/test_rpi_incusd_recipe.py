@@ -51,7 +51,7 @@ raise SystemExit(37)
         lz4 bzip2 gzip iputils-ping procps ethtool xfsprogs btrfs-progs bcache-tools mdadm lvm2 thin-provisioning-tools
         ceph-common nbd-client open-iscsi systemd-zram-generator busybox-static rsync openssh-server incus-base
         apparmor apparmor-utils linux-image-arm64 linux-headers-arm64 firmware-misc-nonfree dpkg-dev
-        zfsutils-linux/trixie-backports zfs-dkms/trixie-backports'''.split()
+        dracut dracut-network i2c-tools zfsutils-linux zfs-dkms zfs-zed'''.split()
         self.assertCountEqual(packages, expected)
         self.assertEqual(len(packages), len(set(packages)))
         hooks = '\n'.join(arg for arg in args if arg.startswith('--customize-hook='))
@@ -61,9 +61,11 @@ raise SystemExit(37)
         args = self.capture()
         for flag in ('--mode=root', '--format=directory', '--architectures=arm64'):
             self.assertIn(flag, args)
-        self.assertEqual(args[-4], str(self.root))
-        self.assertEqual(args[-3:], [
+        self.assertEqual(args[-6], str(self.root))
+        self.assertEqual(args[-5:], [
             'deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware',
+            'deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware',
+            'deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware',
             'deb https://deb.debian.org/debian trixie-backports main contrib non-free-firmware',
             'deb-src https://deb.debian.org/debian trixie-backports main contrib non-free-firmware'])
 
@@ -88,6 +90,8 @@ raise SystemExit(37)
                 self.assertFalse((self.base/'args.json').exists())
 
     def finalize_fixture(self, package_result):
+        for name in ('etc', 'usr', 'var'):
+            (package_result/name).mkdir(exist_ok=True)
         # Simulate the filesystem left by successful package installation, then
         # execute the real post-mmdebstrap finalization (without package hooks).
         self.tool('mmdebstrap', '''#!/usr/bin/env python3
@@ -139,7 +143,7 @@ shutil.copytree(os.environ['PACKAGE_RESULT'], root, dirs_exist_ok=True, symlinks
         (package_result/'etc/subuid').symlink_to(outside)
         result = self.finalize_fixture(package_result)
         self.assertEqual(result.returncode, 95, result.stdout+result.stderr)
-        self.assertIn('subordinate ID file is a symlink', result.stderr)
+        self.assertIn('expected regular file: etc/subuid', result.stderr)
         self.assertEqual(outside.read_text(), 'root:1000000:1000000000\n')
 
     def test_hooks_have_valid_shell_syntax_and_no_instance_policies(self):
@@ -154,7 +158,16 @@ shutil.copytree(os.environ['PACKAGE_RESULT'], root, dirs_exist_ok=True, symlinks
             self.assertNotIn('/etc/subuid', hook)
             self.assertNotIn('/etc/subgid', hook)
         setup = '\n'.join(arg for arg in args if arg.startswith('--setup-hook='))
-        self.assertIn('MODULES=most', setup)
+        self.assertNotIn('MODULES=most', setup)
+        self.assertIn('hostonly="no"', setup)
+        self.assertIn('Pin: source-version 2.4.*', setup)
+        self.assertIn('99_backports-policy', setup)
+        self.assertNotIn('90_zfs', setup)
+        self.assertIn('zfs-zed.service', hooks_text := '\n'.join(args))
+        self.assertIn('t1-pre-boot', hooks_text)
+        self.assertIn('t1-post-boot', hooks_text)
+        self.assertIn('dracut --force --kver', hooks_text)
+        self.assertNotIn('update-initramfs -u', hooks_text)
 
     def test_unified_menu_contains_exactly_registered_targets(self):
         registry = json.loads((REPOSITORY/'targets/targets.json').read_text())

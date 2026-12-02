@@ -6,7 +6,8 @@ set -eu
 # rpi-incusd / Debian Trixie / arm64 / ZFS.
 # Input: one absolute, real, writable, empty target directory.
 # The builder prepares dependencies and native arm64 execution first.
-# This recipe owns the package set, system configuration and final cleanup.
+# This recipe owns packages, system configuration and native package operations.
+# The builder-side common cleanup owns approved identity/state cleanup.
 # It never creates an image, archives the result or mounts host kernel materials.
 # The caller must wait for successful completion before validation or archiving.
 
@@ -59,11 +60,15 @@ need_cmd find
 need_cmd cat
 need_cmd install
 need_cmd rm
-need_cmd truncate
+need_cmd python3
 need_cmd chroot
 need_cmd awk
 need_cmd mktemp
 
+# Builder-side common implementation; never installed in the target.
+RECIPE_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+ROOTFS_CLEANUP=$(realpath -e -- "$RECIPE_DIR/../../../../scripts/rootfs-cleanup.py")
+export ROOTFS_CLEANUP
 [ "$(id -u)" -eq 0 ] || die 'this recipe must run as root' 1
 
 if [ -L "${TARGET_ROOT}" ] || [ ! -d "${TARGET_ROOT}" ] || [ ! -w "${TARGET_ROOT}" ]; then
@@ -81,6 +86,12 @@ TARGET_CONTENTS=$(find "${TARGET_ROOT}" -mindepth 1 -maxdepth 1 -printf x) ||
 [ -z "${TARGET_CONTENTS}" ] || die 'TARGET_ROOT must be empty, including hidden entries' 5
 unset TARGET_CONTENTS TARGET_RESOLVED
 
+# Grant mutation only for this newly validated, exclusive build tree.
+ROOTFS_CLEANUP_LEASE=$(mktemp /tmp/rootfs-cleanup-lease.XXXXXXXX)
+trap 'rm -f -- "$ROOTFS_CLEANUP_LEASE"' 0
+printf '%s' "$TARGET_ROOT" > "$ROOTFS_CLEANUP_LEASE"
+export ROOTFS_CLEANUP_LEASE
+
 # Keep mmdebstrap in the foreground. POSIX sh waits for that command before
 # executing a signal trap, so the recipe cannot exit while its build still runs.
 # The caller must not remove the target while mmdebstrap is still writing.
@@ -92,50 +103,9 @@ set -x
 export DEBIAN_FRONTEND=noninteractive
 printf '[RPI-INCUSD 1/3] Checking builder prerequisites\n'
 need_cmd mmdebstrap
+need_cmd apt-get
+apt-get --version
 [ "$(dpkg --print-architecture)" = arm64 ] || die 'native arm64 builder required' 95
-
-# Cleanup used by the post-mmdebstrap stage; the chroot hook has its own copy.
-clean_tree()
-{
-    clean_tree_path=$1
-    clean_tree_action=$2
-
-    case "${clean_tree_action}" in
-        contents|logs|history) : ;;
-        *)
-            printf "[ERR] unknown cleanup action: %s\n" "${clean_tree_action}" >&2
-            return 1
-            ;;
-    esac
-
-    if [ -L "${clean_tree_path}" ]; then
-        printf "[ERR] cleanup directory is a symlink: %s\n" "${clean_tree_path}" >&2
-        return 1
-    elif [ -d "${clean_tree_path}" ]; then
-        :
-    elif [ -e "${clean_tree_path}" ]; then
-        printf "[ERR] cleanup path is not a directory: %s\n" "${clean_tree_path}" >&2
-        return 1
-    else
-        return 0
-    fi
-
-    case "${clean_tree_action}" in
-        contents)
-            find "${clean_tree_path}" -mindepth 1 -maxdepth 1 \
-                -exec rm -rf -- {} +
-            ;;
-        logs)
-            find "${clean_tree_path}" -type f \
-                -exec truncate -s 0 -- {} +
-            ;;
-        history)
-            find "${clean_tree_path}" -maxdepth 2 -name .bash_history -type f \
-                -exec rm -f -- {} +
-            ;;
-    esac
-}
-
 
 # Target packages: keep this list in the recipe, one package per line.
 PACKAGES='init
@@ -183,8 +153,12 @@ linux-image-arm64
 linux-headers-arm64
 firmware-misc-nonfree
 dpkg-dev
-zfsutils-linux/trixie-backports
-zfs-dkms/trixie-backports'
+dracut
+dracut-network
+i2c-tools
+zfsutils-linux
+zfs-dkms
+zfs-zed'
 
 printf '[RPI-INCUSD 2/3] 运行 mmdebstrap：%s\n' "${TARGET_ROOT}"
 
@@ -197,11 +171,23 @@ mmdebstrap \
   --include="${PACKAGES}" \
   --setup-hook='
     set -eux
-    # [APT/ZFS] Sources are native mmdebstrap arguments; retain the ZFS pin.
-    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/apt/preferences.d/90_zfs" <<EOF
-Package: zfs-dkms zfsutils-linux libuutil3linux libzfs6linux libzpool6linux
+    # [APT/ZFS] Persistent source-family admission, before package selection.
+    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/apt/preferences.d/05_zfs-series" <<EOF
+# Admit OpenZFS 2.4.x maintenance releases.
+Package: src:zfs-linux:any
+Pin: source-version 2.4.*
+Pin-Priority: 100
+
+# Reject unapproved OpenZFS release series.
+Package: src:zfs-linux:any
+Pin: version *
+Pin-Priority: -1
+EOF
+    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/apt/preferences.d/99_backports-policy" <<EOF
+# Reject unapproved Backports packages.
+Package: *
 Pin: release n=trixie-backports
-Pin-Priority: 990
+Pin-Priority: -1
 EOF
   ' \
   --setup-hook='
@@ -229,11 +215,6 @@ EOF
   ' \
   --setup-hook='
     set -eux
-    # [KERNEL] Preserve a reusable initramfs instead of probing runner devices.
-    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/initramfs-tools/conf.d/90-rpi-incusd-modules" <<EOF
-MODULES=most
-EOF
-
     # Kernel modules / initramfs boot path
     install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/modules-load.d/nbd.conf" <<EOF
 nbd
@@ -253,8 +234,30 @@ EOF
 options nbd nbds_max=1
 EOF
 
-    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/initramfs-tools/conf.d/resume" <<EOF
-RESUME=none
+    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/dracut.conf.d/90-universal-network.conf" <<EOF
+hostonly="no"
+hostonly_cmdline="no"
+add_dracutmodules+=" systemd-networkd network nfs nbd kernel-network-modules shutdown "
+omit_dracutmodules+=" network-legacy network-manager connman busybox "
+add_drivers+=" bridge bonding 8021q virtio_net virtio_pci nbd xfs btrfs ext4 "
+install_items+=" /etc/modprobe.d/99-nbd-max.conf "
+include_src+=(/etc/dracut.conf.d/universal-network/10-explicit-ip.conf)
+include_target+=(/etc/systemd/network/zzzz-dracut-default.network.d/10-explicit-ip.conf)
+include_src+=(/etc/dracut.conf.d/universal-network/90-dracut-ipv4.conf)
+include_target+=(/etc/systemd/system/systemd-networkd-wait-online.service.d/90-dracut-ipv4.conf)
+show_modules="yes"
+EOF
+    # Keep generic ip=dhcp available while disabling implicit DHCP on devices
+    # that do not match any command-line generated configuration.
+    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/dracut.conf.d/universal-network/10-explicit-ip.conf" <<EOF
+[Link]
+Unmanaged=yes
+EOF
+    # An unnumbered uplink of a VLAN must not block an IPv4-ready VLAN.
+    install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/dracut.conf.d/universal-network/90-dracut-ipv4.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --ipv4
 EOF
 
     install -D -o 0 -g 0 -m 0644 /dev/stdin "$1/etc/systemd/zram-generator.conf.d/10-zram.conf" <<EOF
@@ -339,6 +342,9 @@ EOF
     ln -sf /dev/null "$1/etc/systemd/system/qemu-guest-agent.service"
     ln -sf /dev/null "$1/etc/systemd/system/open-vm-tools.service"
 
+    # ZED activation is deferred to instance initialization; keep native wants.
+    ln -sf /dev/null "$1/etc/systemd/system/zfs-zed.service"
+
     # Keep Incus inactive; discard its local state in the final cleanup hook.
     ln -sf /dev/null "$1/etc/systemd/system/incus.service"
     ln -sf /dev/null "$1/etc/systemd/system/incus.socket"
@@ -351,53 +357,9 @@ EOF
     chroot "$1" sh -euxs <<'"'"'EOF'"'"'
 export DEBIAN_FRONTEND=noninteractive
 
-# Cleanup operations used by normal finalization. Missing directories are
-# normal; unexpected types/symlinks and command failures are build failures.
-# The same function is defined inside the final chroot hook.
-clean_tree()
-{
-    clean_tree_path=$1
-    clean_tree_action=$2
-
-    case "${clean_tree_action}" in
-        contents|logs|history) : ;;
-        *)
-            printf "[ERR] unknown cleanup action: %s\n" "${clean_tree_action}" >&2
-            return 1
-            ;;
-    esac
-
-    if [ -L "${clean_tree_path}" ]; then
-        printf "[ERR] cleanup directory is a symlink: %s\n" "${clean_tree_path}" >&2
-        return 1
-    elif [ -d "${clean_tree_path}" ]; then
-        :
-    elif [ -e "${clean_tree_path}" ]; then
-        printf "[ERR] cleanup path is not a directory: %s\n" "${clean_tree_path}" >&2
-        return 1
-    else
-        return 0
-    fi
-
-    case "${clean_tree_action}" in
-        contents)
-            find "${clean_tree_path}" -mindepth 1 -maxdepth 1 \
-                -exec rm -rf -- {} +
-            ;;
-        logs)
-            find "${clean_tree_path}" -type f \
-                -exec truncate -s 0 -- {} +
-            ;;
-        history)
-            find "${clean_tree_path}" -maxdepth 2 -name .bash_history -type f \
-                -exec rm -f -- {} +
-            ;;
-    esac
-}
-
 # Both updates are required and run while policy-rc.d is still present.
 update-ca-certificates
-apt-get -qq update
+apt-get --error-on=any update
 
 # Package cleanup is required; every producer is checked without a pipeline.
 apt-get autoremove --purge -y
@@ -406,12 +368,53 @@ dpkg -l > "${rc_list}"
 awk "/^rc/ {print \$2}" "${rc_list}" > "${rc_list}.names"
 xargs -r dpkg -P < "${rc_list}.names"
 rm -f -- "${rc_list}" "${rc_list}.names"
+# Audit actual target APT decisions while the authenticated indexes exist.
+apt-get --version
+cat /etc/apt/sources.list
+apt-cache policy
+apt-cache policy zfsutils-linux zfs-dkms zfs-zed
+for pkg in zfsutils-linux zfs-dkms zfs-zed; do
+    [ "$(dpkg-query -W -f="\${db:Status-Status}" "$pkg")" = installed ]
+    [ "$(dpkg-query -W -f="\${source:Package}" "$pkg")" = zfs-linux ]
+done
+zfs_version=$(dpkg-query -W -f="\${source:Version}" zfsutils-linux)
+case "$zfs_version" in
+    2.4.*) : ;;
+    *) printf "[ERR] unapproved ZFS source version: %s\n" "$zfs_version" >&2; exit 95 ;;
+esac
+records=$(dpkg-query -W -f="\${db:Status-Status}\t\${source:Package}\t\${binary:Package}\t\${source:Version}\t\${Version}\n")
+printf "%s\n" "$records" | awk -F "\t" -v expected="$zfs_version" "
+    \$1 == \"installed\" && \$2 == \"zfs-linux\" {
+        print; n++; if (\$4 != expected) bad=1
+    }
+    \$1 == \"installed\" && \$2 != \"zfs-linux\" && \$5 ~ /~bpo/ {
+        print \"[ERR] unapproved Backports package: \" \$3 \" \" \$5 > \"/dev/stderr\"; bad=1
+    }
+    END { if (!n || bad) exit 95 }
+"
+# Match each installed ZFS binary version to an authenticated Backports index.
+printf "%s\n" "$records" | awk -F "\t" "\$1 == \"installed\" && \$2 == \"zfs-linux\" {print \$3, \$5}" > /tmp/rootfs-zfs-versions
+while read -r pkg version; do
+    entries=$(LC_ALL=C apt-cache madison "$pkg")
+    printf "%s\n" "$entries"
+    printf "%s\n" "$entries" | awk -F "|" -v wanted="$version" "
+        { gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", \$2) }
+        \$2 == wanted && \$3 ~ /trixie-backports/ && \$3 ~ /Packages[[:space:]]*$/ {found=1}
+        END {exit !found}
+    " || exit 95
+done < /tmp/rootfs-zfs-versions
+rm -f /tmp/rootfs-zfs-versions
 apt-get clean
-
+EOF
+  ' \
+  --customize-hook='
+    set -eux
+    chroot "$1" sh -euxs <<'"'"'EOF'"'"'
+export DEBIAN_FRONTEND=noninteractive
 # [KERNEL/ZFS] Use only kernels and headers installed INSIDE this rootfs.
 # uname -r would describe the runner kernel, not the target kernel.
 [ "$(dpkg --print-architecture)" = arm64 ]
-for target_cmd in dkms depmod modinfo update-initramfs; do
+for target_cmd in dkms depmod modinfo dracut; do
     command -v "${target_cmd}" >/dev/null 2>&1 || {
         printf "[RPI-INCUSD][ERR] target command is missing: %s\n" "${target_cmd}" >&2
         exit 95
@@ -464,12 +467,17 @@ for modules_dir in /lib/modules/*; do
             ;;
     esac
 
-    if [ -e "/boot/initrd.img-${kernel_version}" ]; then
-        update-initramfs -u -k "${kernel_version}"
-    else
-        update-initramfs -c -k "${kernel_version}"
-    fi
-    [ -s "/boot/initrd.img-${kernel_version}" ]
+    # Compare the upstream module release to the installed DKMS source.
+    source_version=$(dpkg-query -W -f="\${source:Version}" zfs-dkms)
+    upstream=${source_version%-*}
+    module_version=$(modinfo -k "${kernel_version}" -F version zfs)
+    case "$module_version" in
+        "$upstream"|"$upstream"-[0-9]*)
+            # Debian may append the upstream release or packaging revision.
+            printf "[RPI-INCUSD] ZFS module/source: %s / %s\n" "$module_version" "$source_version"
+            ;;
+        *) printf "[ERR] ZFS module version %s, expected upstream %s\n" "$module_version" "$upstream" >&2; exit 95 ;;
+    esac
     kernel_count=$((kernel_count + 1))
 done
 [ "${kernel_count}" -gt 0 ] || {
@@ -477,30 +485,30 @@ done
     exit 95
 }
 
-package_audit=$(dpkg --audit)
-[ -z "${package_audit}" ] || {
-    printf "[RPI-INCUSD][ERR] incomplete package configuration:\n%s\n" "${package_audit}" >&2
-    exit 95
-}
-
-# All package operations are now finished. Remove service state and identities.
-rm -rf -- /var/log/journal /var/lib/incus
-rm -f -- /etc/ssh/ssh_host_*
-: > /etc/machine-id
-rm -f -- /var/lib/dbus/machine-id /var/lib/systemd/random-seed
-clean_tree /var/lib/dhcp contents
-
-# Include hidden entries, preserve each top-level directory, propagate failures.
-clean_tree /var/lib/apt/lists contents
-clean_tree /tmp contents
-clean_tree /var/tmp contents
-clean_tree /var/log logs
-rm -f -- /root/.bash_history
-clean_tree /home history
 EOF
   ' \
+  --customize-hook='python3 "$ROOTFS_CLEANUP" t1-pre-boot "$1"' \
+  --customize-hook='
+    set -eux
+    chroot "$1" sh -euxs <<'"'"'EOF'"'"'
+export DEBIAN_FRONTEND=noninteractive
+for modules_dir in /lib/modules/*; do
+    [ -d "$modules_dir" ] || continue
+    kernel_version=${modules_dir##*/}
+    dracut --force --kver "$kernel_version" "/boot/initrd.img-$kernel_version"
+    [ -s "/boot/initrd.img-$kernel_version" ]
+done
+# Let Debian dracut and raspi-firmware run their native hooks; the independent
+# verifier rejects stale firmware copies rather than hiding a compatibility failure.
+package_audit=$(dpkg --audit)
+[ -z "$package_audit" ] || exit 95
+EOF
+  ' \
+  --customize-hook='python3 "$ROOTFS_CLEANUP" t1-post-boot "$1"' \
   trixie "${TARGET_ROOT}" \
   "deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware" \
+  "deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware" \
+  "deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware" \
   "deb https://deb.debian.org/debian trixie-backports main contrib non-free-firmware" \
   "deb-src https://deb.debian.org/debian trixie-backports main contrib non-free-firmware"
 
@@ -508,37 +516,9 @@ EOF
 # 配方收尾：mmdebstrap 成功返回之后执行
 # ---------------------------------------------------------------------------
 
-echo "[RPI-INCUSD 3/3] 严格配方收尾（构建期策略、唯一性、日志、history）"
-
-# incus-base postinst allocates root subids even without recipe configuration.
-# Remove that instance policy only after all package/mmdebstrap hooks finish.
-# Preserve other users, comments, permissions and ownership; filter backups too.
-for subid_name in subuid subgid subuid- subgid-; do
-    subid_path=${TARGET_ROOT}/etc/${subid_name}
-    [ ! -L "${subid_path}" ] || die "subordinate ID file is a symlink: ${subid_name}" 95
-    [ -e "${subid_path}" ] || continue
-    [ -f "${subid_path}" ] || die "subordinate ID path is not a regular file: ${subid_name}" 95
-    subid_filtered=$(mktemp "${TARGET_ROOT}/etc/.rootfs-subids.XXXXXX")
-    awk -F: '$1 != "root"' "${subid_path}" > "${subid_filtered}"
-    cat -- "${subid_filtered}" > "${subid_path}"
-    rm -f -- "${subid_filtered}"
-done
-
-# Wait until mmdebstrap has finished its own service-policy handling.
-rm -f -- "${TARGET_ROOT}/usr/sbin/policy-rc.d"
-if [ -e "${TARGET_ROOT}/usr/sbin/policy-rc.d" ] || \
-   [ -L "${TARGET_ROOT}/usr/sbin/policy-rc.d" ]; then
-    die "build-time policy-rc.d remains in the rootfs" 95
-fi
-
-install -D -o 0 -g 0 -m 0644 /dev/null \
-    "${TARGET_ROOT}/etc/machine-id"
-rm -f -- "${TARGET_ROOT}/var/lib/dbus/machine-id" \
-    "${TARGET_ROOT}/var/lib/systemd/random-seed"
-clean_tree "${TARGET_ROOT}/var/lib/dhcp" contents
-clean_tree "${TARGET_ROOT}/var/log" logs
-rm -f -- "${TARGET_ROOT}/root/.bash_history"
-clean_tree "${TARGET_ROOT}/home" history
+echo "[RPI-INCUSD 3/3] 公共离线清理与最终验收"
+python3 "$ROOTFS_CLEANUP" t2 "$TARGET_ROOT"
+python3 "$ROOTFS_CLEANUP" verify "$TARGET_ROOT"
 
 # The caller validates mount cleanup and archives only after successful return.
 # No runner module loading, image operations or archive creation belongs here.

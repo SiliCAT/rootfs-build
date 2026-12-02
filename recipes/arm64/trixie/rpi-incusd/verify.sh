@@ -9,21 +9,19 @@ root=$1
 repository=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)
 fail() { printf '[RPI-INCUSD VERIFY][ERR] %s\n' "$1" >&2; exit 95; }
 [[ $(chroot "$root" dpkg --print-architecture) == arm64 ]] || fail 'expected arm64 rootfs'
-for path in etc/build-meta usr/sbin/policy-rc.d var/lib/dbus/machine-id \
-    var/lib/systemd/random-seed var/lib/incus var/log/journal \
-    etc/modprobe.d/90-zfs-arc-rpi4-4g.conf; do
+python3 "$repository/scripts/rootfs-cleanup.py" verify "$root"
+for path in usr/sbin/policy-rc.d etc/modprobe.d/90-zfs-arc-rpi4-4g.conf etc/apt/preferences.d/90_zfs; do
     [[ ! -e $root/$path && ! -L $root/$path ]] || fail "unexpected build or instance state: $path"
 done
-[[ -f $root/etc/machine-id && ! -s $root/etc/machine-id ]] || fail 'machine-id must be empty'
-for name in subuid subgid subuid- subgid-; do
-    if [[ -f $root/etc/$name ]] && grep -q '^root:' "$root/etc/$name"; then
-        fail "root subordinate ID policy belongs to instance initialization: $name"
-    fi
+for name in 05_zfs-series 99_backports-policy; do
+    [[ -f $root/etc/apt/preferences.d/$name && ! -L $root/etc/apt/preferences.d/$name ]] || fail "missing APT policy: $name"
 done
+[[ $(cat "$root/etc/apt/preferences.d/05_zfs-series") == $'# Admit OpenZFS 2.4.x maintenance releases.\nPackage: src:zfs-linux:any\nPin: source-version 2.4.*\nPin-Priority: 100\n\n# Reject unapproved OpenZFS release series.\nPackage: src:zfs-linux:any\nPin: version *\nPin-Priority: -1' ]] || fail 'wrong ZFS admission policy'
+[[ $(cat "$root/etc/apt/preferences.d/99_backports-policy") == $'# Reject unapproved Backports packages.\nPackage: *\nPin: release n=trixie-backports\nPin-Priority: -1' ]] || fail 'wrong Backports policy'
 # shellcheck disable=SC2016
 packages=$(chroot "$root" dpkg-query --show '--showformat=${Package} ${db:Status-Status}\n')
 for package in incus-base apparmor apparmor-utils linux-image-arm64 linux-headers-arm64 \
-    raspi-firmware firmware-misc-nonfree zfsutils-linux zfs-dkms; do
+    raspi-firmware firmware-misc-nonfree zfsutils-linux zfs-dkms zfs-zed dracut dracut-network i2c-tools; do
     awk -v wanted="$package" '$1==wanted && $2=="installed" {found=1} END {exit !found}' \
         <<< "$packages" || fail "required package is not installed: $package"
 done
@@ -87,26 +85,35 @@ chroot "$root" visudo -cf /etc/sudoers
 audit=$(chroot "$root" dpkg --audit)
 [[ -z $audit ]] || fail "incomplete package state: $audit"
 for unit in rsyslog.service qemu-guest-agent.service open-vm-tools.service \
-    incus.service incus.socket incus-user.socket incus-user.service incus-startup.service; do
+    incus.service incus.socket incus-user.socket incus-user.service incus-startup.service zfs-zed.service; do
     mask=$root/etc/systemd/system/$unit
     [[ -L $mask && $(readlink -- "$mask") == /dev/null ]] || fail "missing service mask: $unit"
 done
-for directory in tmp var/tmp var/lib/apt/lists var/lib/dhcp; do
-    if [[ -d $root/$directory ]]; then
-        entry=$(find "$root/$directory" -mindepth 1 -maxdepth 1 -print -quit)
-        [[ -z $entry ]] || fail "directory is not empty: $directory"
+# Package ownership and native activation; never start ZED in the builder.
+[[ -x $root/usr/sbin/zed ]] || fail 'ZED binary missing'
+[[ -f $root/usr/lib/systemd/system/zfs-zed.service ]] || fail 'ZED vendor unit missing'
+vendor=$(chroot "$root" readlink -e /usr/lib/systemd/system/zfs-zed.service)
+for link in zed.service zfs.target.wants/zfs-zed.service; do
+    [[ -L $root/etc/systemd/system/$link ]] || fail "ZED native activation link missing: $link"
+    [[ $(chroot "$root" readlink -e "/etc/systemd/system/$link") == "$vendor" ]] || fail "ZED native activation link changed: $link"
+done
+for package in initramfs-tools initramfs-tools-core; do
+    if awk -v wanted="$package" '$1==wanted && $2=="installed" {found=1} END {exit !found}' <<< "$packages"; then
+        fail "legacy initramfs generator remains: $package"
     fi
 done
-shopt -s nullglob
-host_keys=("$root"/etc/ssh/ssh_host_*)
-(( ${#host_keys[@]} == 0 )) || fail 'SSH host keys remain'
-# Evaluate actual initramfs configuration in the target, including overrides.
-# shellcheck disable=SC2016
-chroot "$root" sh -ec '
-    . /etc/initramfs-tools/initramfs.conf
-    for conf in /etc/initramfs-tools/conf.d/*; do [ ! -f "$conf" ] || . "$conf"; done
-    [ "$MODULES" = most ]
-' || fail 'initramfs must retain MODULES=most'
+source_version=$(chroot "$root" dpkg-query -W -f='${source:Version}' zfs-dkms)
+[[ $source_version == 2.4.* ]] || fail 'unapproved ZFS series'
+records=$(chroot "$root" dpkg-query -W -f='${db:Status-Status}\t${source:Package}\t${binary:Package}\t${source:Version}\t${Version}\n')
+awk -F '\t' -v expected="$source_version" '
+    $1=="installed" && $2=="zfs-linux" {n++; if ($4!=expected) bad=1}
+    $1=="installed" && $2!="zfs-linux" && $5 ~ /~bpo/ {bad=1}
+    END {exit (!n || bad)}
+' <<< "$records" || fail 'ZFS source family or Backports version mismatch'
+for pkg in zfsutils-linux zfs-dkms zfs-zed; do
+    [[ $(chroot "$root" dpkg-query -W -f='${source:Package}' "$pkg") == zfs-linux ]] || fail "unexpected source: $pkg"
+done
+[[ $(cat "$root/etc/modprobe.d/99-nbd-max.conf") == 'options nbd nbds_max=1' ]] || fail 'unexpected NBD count'
 kernel_count=0
 for modules in "$root"/lib/modules/*; do
     [[ -d $modules ]] || continue
@@ -114,24 +121,14 @@ for modules in "$root"/lib/modules/*; do
     [[ -s $root/boot/vmlinuz-$version && -s $root/boot/initrd.img-$version ]] || fail "missing kernel/initrd: $version"
     vermagic=$(chroot "$root" modinfo -k "$version" -F vermagic zfs)
     [[ $vermagic == "$version "* ]] || fail "ZFS vermagic mismatch: $version"
-    listing=$(chroot "$root" lsinitramfs "/boot/initrd.img-$version")
-    if ! grep -Fxq "usr/lib/modules/$version/modules.dep" <<< "$listing" &&
-       ! grep -Fxq "lib/modules/$version/modules.dep" <<< "$listing"; then
-        fail "target modules missing from initrd: $version"
-    fi
-    grep -qx 'scripts/nfs' <<< "$listing" || fail "NFS startup script missing from initrd: $version"
-    nfs_module=$(chroot "$root" modinfo -k "$version" -F filename nfs)
-    if [[ $nfs_module != '(builtin)' ]]; then
-        nfs_suffix=${nfs_module#*/modules/}
-        nfs_suffix=${nfs_suffix%.ko*}.ko
-        # initramfs-tools may decompress a module while copying it.
-        awk -v wanted="lib/modules/$nfs_suffix" '
-            { sub(/\.(xz|zst|gz)$/, ""); sub(/^usr\//, "") }
-            $0==wanted {found=1} END {exit !found}
-        ' <<< "$listing" || fail "NFS module missing from initrd: $version"
-    fi
+    module_version=$(chroot "$root" modinfo -k "$version" -F version zfs)
+    case "$module_version" in
+        "${source_version%-*}"|"${source_version%-*}"-[0-9]*) ;;
+        *) fail "ZFS module release mismatch: $version" ;;
+    esac
     kernel_count=$((kernel_count+1))
 done
 (( kernel_count > 0 )) || fail 'no target kernels found'
+"$(dirname -- "${BASH_SOURCE[0]}")/verify-initramfs.sh" "$root"
 python3 "$repository/scripts/raspi-firmware.py" "$root"
-printf '[RPI-INCUSD VERIFY] packages, policies, cleanup, ZFS, NFS initramfs and firmware copies passed\n'
+printf '[RPI-INCUSD VERIFY] packages, policies, cleanup, ZFS, dracut initramfs and firmware copies passed\n'
