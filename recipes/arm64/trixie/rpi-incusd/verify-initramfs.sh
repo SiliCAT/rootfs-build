@@ -9,8 +9,9 @@ root=$1
 export LC_ALL=C
 fail() { printf '[RPI-INCUSD VERIFY][ERR] %s\n' "$*" >&2; exit 95; }
 
-required_drivers=(bcmgenet nfs nbd xfs btrfs ext4 bridge bonding 8021q virtio_net virtio_pci)
-other_drivers=(bcmgenet mdio-bcm-unimac broadcom lan78xx xhci_pci usb_storage uas mmc_block vmxnet3 e1000 e1000e hv_netvsc igb igc ixgbe i40e ice r8169 tg3 bnx2 bnx2x mlx4_en mlx5_core
+# BCMGENET is the driver/config name; the actual kernel module is genet.
+required_drivers=(genet nfs nbd xfs btrfs ext4 bridge bonding 8021q virtio_net virtio_pci)
+other_drivers=(mdio-bcm-unimac broadcom lan78xx xhci_pci usb_storage uas mmc_block vmxnet3 e1000 e1000e hv_netvsc igb igc ixgbe i40e ice r8169 tg3 bnx2 bnx2x mlx4_en mlx5_core
     usbnet r8152 asix ax88179_178a)
 
 shopt -s nullglob
@@ -89,15 +90,37 @@ for modules_dir in "$root"/lib/modules/*; do
         filename=$(chroot "$root" modinfo -k "$version" -F filename "$driver" 2>/dev/null) || filename=
         if [[ $filename == '(builtin)' ]]; then
             printf '%s: built into kernel\n' "$driver"
-        elif [[ -n $filename ]] && grep -Fxq -e "lib/modules/${filename#*/lib/modules/}" \
-            -e "usr/lib/modules/${filename#*/lib/modules/}" <<< "$paths"; then
-            printf '%s: %s\n' "$driver" "$filename"
         else
-            if [[ " ${required_drivers[*]} " == *" $driver "* ]]; then
-                fail "$version: $driver missing from kernel and initramfs"
+            printf '%s: kernel module path: %s\n' "$driver" "${filename:-not found}"
+            image_path=
+            if [[ $filename == */lib/modules/"$version"/*.ko || $filename == */lib/modules/"$version"/*.ko.* ]]; then
+                # Compare the exact kernel-relative path, allowing only known
+                # compression suffixes and the merged-/usr path spelling.
+                module_path=${filename#*/lib/modules/}
+                module_path=${module_path%.xz}
+                module_path=${module_path%.zst}
+                module_path=${module_path%.gz}
+                image_path=$(awk -v wanted="lib/modules/$module_path" '
+                    {
+                        original=$0
+                        sub(/^usr\//, "")
+                        sub(/\.(xz|zst|gz)$/, "")
+                        if ($0 == wanted) { print original; exit }
+                    }
+                ' <<< "$paths")
             fi
-            printf '%s: unavailable in initramfs\n' "$driver"
-            continue
+            if [[ -n $image_path ]]; then
+                printf '%s: initramfs module path: %s\n' "$driver" "$image_path"
+            else
+                if [[ " ${required_drivers[*]} " == *" $driver "* ]]; then
+                    if [[ -z $filename ]]; then
+                        fail "$version: $driver missing from target kernel (modinfo)"
+                    fi
+                    fail "$version: $driver missing from initramfs (kernel path: $filename)"
+                fi
+                printf '%s: unavailable in initramfs\n' "$driver"
+                continue
+            fi
         fi
 
         firmware=$(chroot "$root" modinfo -k "$version" -F firmware "$driver")

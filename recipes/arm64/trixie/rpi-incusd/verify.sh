@@ -129,6 +129,8 @@ for modules in "$root"/lib/modules/*; do
     kernel_count=$((kernel_count+1))
 done
 (( kernel_count > 0 )) || fail 'no target kernels found'
-"$(dirname -- "${BASH_SOURCE[0]}")/verify-initramfs.sh" "$root"
+# Establish native firmware-copy compatibility before driver coverage checks.
 python3 "$repository/scripts/raspi-firmware.py" "$root"
+printf '[RPI-INCUSD VERIFY][OK] firmware copies match final kernel/initrd and DTBs\n'
+"$(dirname -- "${BASH_SOURCE[0]}")/verify-initramfs.sh" "$root"
 printf '[RPI-INCUSD VERIFY] packages, policies, cleanup, ZFS, dracut initramfs and firmware copies passed\n'
