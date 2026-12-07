@@ -16,6 +16,7 @@ on:
           - amd64-trixie-vm-dracut-sandbox
           - amd64-trixie-vm-dracut-incusd
           - arm64-trixie-rpi-incusd
+          - arm64-trixie-rpi-incusd-zabbly
 
 permissions:
   contents: read
