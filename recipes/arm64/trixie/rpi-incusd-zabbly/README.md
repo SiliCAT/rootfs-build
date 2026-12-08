@@ -30,7 +30,7 @@ SHA-256、包清单、构建记录及校验清单。Summary 和诊断包中的�
 ## 保留的业务
 
 - 保留 ARM64 kernel/headers、ZFS DKMS、Incus、存储与网络工具；新增 ZED、
-  dracut/dracut-network 与 i2c-tools。raspi-firmware 仍独立安装。
+  dracut/dracut-network 与 i2c-tools；显式安装 smartmontools。raspi-firmware 仍独立安装。
 - 使用 Debian Trixie、updates/security、backports 和原 deb-src；持久
   05_zfs-series / 99_backports-policy 允许 zfs-linux 2.4.x、默认拒绝其他 Backports。
   不显式选择 Backports 或锁定 2.4.4，缺少合格版本即失败。
@@ -39,6 +39,8 @@ SHA-256、包清单、构建记录及校验清单。Summary 和诊断包中的�
   默认 LANG 统一为 `en_US.UTF-8`。
 - 明确保留六个 Incus 服务/socket mask、ZED mask，以及原有 rsyslog、qemu-guest-agent、
   open-vm-tools mask；不初始化 Incus 存储池、网络或运行状态。
+- 默认 mask `smartmontools.service`，保留原生激活链接，由实例初始化决定是否启用 smartd；
+  不影响独立使用 smartctl。
 - 不写入 root subordinate ID 范围，不写入 `90-zfs-arc-rpi4-4g.conf`；它们属于
   实例初始化。`incus-base` 的安装脚本会自动分配 root 范围，因此 mmdebstrap 返回后
   还会移除 subuid/subgid 及其 `-` 备份中的 root 条目；保留其他用户、注释及文件权限，

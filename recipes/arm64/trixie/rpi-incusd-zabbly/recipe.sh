@@ -140,6 +140,7 @@ ethtool
 xfsprogs
 btrfs-progs
 bcache-tools
+smartmontools
 mdadm
 lvm2
 thin-provisioning-tools
@@ -379,6 +380,9 @@ EOF
         "$1/etc/systemd/system/multi-user.target.wants/open-vm-tools.service"
     ln -sf /dev/null "$1/etc/systemd/system/qemu-guest-agent.service"
     ln -sf /dev/null "$1/etc/systemd/system/open-vm-tools.service"
+
+    # SMART monitoring activation is deferred to instance initialization; keep native links.
+    ln -sf /dev/null "$1/etc/systemd/system/smartmontools.service"
 
     # ZED activation is deferred to instance initialization; keep native wants.
     ln -sf /dev/null "$1/etc/systemd/system/zfs-zed.service"

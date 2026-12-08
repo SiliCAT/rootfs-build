@@ -22,7 +22,7 @@ done
 # shellcheck disable=SC2016
 packages=$(chroot "$root" dpkg-query --show '--showformat=${Package} ${db:Status-Status}\n')
 for package in incus-base apparmor apparmor-utils linux-image-arm64 linux-headers-arm64 \
-    raspi-firmware firmware-misc-nonfree zfsutils-linux zfs-dkms zfs-zed dracut dracut-network i2c-tools; do
+    raspi-firmware firmware-misc-nonfree zfsutils-linux zfs-dkms zfs-zed dracut dracut-network i2c-tools smartmontools; do
     awk -v wanted="$package" '$1==wanted && $2=="installed" {found=1} END {exit !found}' \
         <<< "$packages" || fail "required package is not installed: $package"
 done
@@ -86,7 +86,7 @@ chroot "$root" visudo -cf /etc/sudoers
 audit=$(chroot "$root" dpkg --audit)
 [[ -z $audit ]] || fail "incomplete package state: $audit"
 for unit in rsyslog.service qemu-guest-agent.service open-vm-tools.service \
-    incus.service incus.socket incus-user.socket incus-user.service incus-startup.service incus-lxcfs.service zfs-zed.service; do
+    incus.service incus.socket incus-user.socket incus-user.service incus-startup.service incus-lxcfs.service zfs-zed.service smartmontools.service; do
     mask=$root/etc/systemd/system/$unit
     [[ -L $mask && $(readlink -- "$mask") == /dev/null ]] || fail "missing service mask: $unit"
 done
