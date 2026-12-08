@@ -49,7 +49,7 @@ raise SystemExit(37)
         expected = '''init systemd systemd-sysv dbus netbase iproute2 curl sudo tzdata locales
         dialog apt-utils ca-certificates autofs nfs-common ifupdown systemd-timesyncd zstd xz-utils
         lz4 bzip2 gzip iputils-ping procps ethtool xfsprogs btrfs-progs bcache-tools smartmontools mdadm lvm2 thin-provisioning-tools
-        ceph-common nbd-client open-iscsi systemd-zram-generator busybox-static rsync openssh-server incus-base
+        ceph-common nbd-client open-iscsi systemd-zram-generator busybox-static rsync rsyslog openssh-server incus-base
         apparmor apparmor-utils linux-image-arm64 linux-headers-arm64 firmware-misc-nonfree dpkg-dev
         dracut dracut-network i2c-tools zfsutils-linux zfs-dkms zfs-zed'''.split()
         self.assertCountEqual(packages, expected)
