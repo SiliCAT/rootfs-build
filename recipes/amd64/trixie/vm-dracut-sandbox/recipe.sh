@@ -118,6 +118,7 @@ apt-utils
 ca-certificates
 openssh-server
 nfs-common
+autofs
 ifupdown
 systemd-timesyncd
 zstd
