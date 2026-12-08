@@ -79,7 +79,7 @@ raise SystemExit(int(os.environ.get("TEST_CLEANUP_RC", "0")))
         include = next(arg.split("=", 1)[1] for arg in args if arg.startswith("--include="))
         self.assertEqual(include, c["required"])
         self.assertEqual(include.split(), """init systemd systemd-sysv dbus netbase iproute2
-            curl sudo tzdata locales dialog apt-utils ca-certificates openssh-server nfs-common
+            curl sudo tzdata locales dialog apt-utils ca-certificates openssh-server nfs-common autofs
             ifupdown systemd-timesyncd zstd xz-utils lz4 bzip2 gzip iputils-ping procps ethtool
             rsyslog logrotate xfsprogs btrfs-progs e2fsprogs bcache-tools lvm2
             thin-provisioning-tools nbd-client open-iscsi qemu-guest-agent open-vm-tools
