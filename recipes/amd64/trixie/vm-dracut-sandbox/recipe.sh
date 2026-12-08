@@ -144,6 +144,8 @@ open-vm-tools
 systemd-zram-generator
 busybox-static
 rsync
+schroot
+dtach
 dracut
 dracut-network
 linux-image-amd64

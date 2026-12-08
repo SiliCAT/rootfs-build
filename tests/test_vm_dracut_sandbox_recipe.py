@@ -83,7 +83,7 @@ raise SystemExit(int(os.environ.get("TEST_CLEANUP_RC", "0")))
             ifupdown systemd-timesyncd zstd xz-utils lz4 bzip2 gzip iputils-ping procps ethtool
             rsyslog logrotate xfsprogs btrfs-progs e2fsprogs bcache-tools lvm2
             thin-provisioning-tools nbd-client open-iscsi qemu-guest-agent open-vm-tools
-            systemd-zram-generator busybox-static rsync dracut dracut-network linux-image-amd64
+            systemd-zram-generator busybox-static rsync schroot dtach dracut dracut-network linux-image-amd64
             firmware-realtek firmware-misc-nonfree ceph-common""".split())
         self.assertEqual(c["apt"], 'Acquire::Languages "none";\nAPT::Install-Recommends "0";\nAPT::Install-Suggests "0";')
         self.assertEqual(c["dpkg"].splitlines(), ["path-exclude=/usr/share/doc/*",
