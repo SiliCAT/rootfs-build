@@ -150,6 +150,7 @@ open-iscsi
 systemd-zram-generator
 busybox-static
 rsync
+rsyslog
 openssh-server
 incus-base
 apparmor

@@ -22,7 +22,7 @@ done
 # shellcheck disable=SC2016
 packages=$(chroot "$root" dpkg-query --show '--showformat=${Package} ${db:Status-Status}\n')
 for package in incus-base apparmor apparmor-utils linux-image-arm64 linux-headers-arm64 \
-    raspi-firmware firmware-misc-nonfree zfsutils-linux zfs-dkms zfs-zed dracut dracut-network i2c-tools smartmontools; do
+    raspi-firmware firmware-misc-nonfree zfsutils-linux zfs-dkms zfs-zed dracut dracut-network i2c-tools smartmontools rsyslog; do
     awk -v wanted="$package" '$1==wanted && $2=="installed" {found=1} END {exit !found}' \
         <<< "$packages" || fail "required package is not installed: $package"
 done
