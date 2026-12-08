@@ -48,7 +48,7 @@ raise SystemExit(37)
         packages = next(arg.split('=', 1)[1] for arg in args if arg.startswith('--include=')).split()
         expected = '''init systemd systemd-sysv dbus netbase iproute2 curl sudo tzdata locales
         dialog apt-utils ca-certificates autofs nfs-common ifupdown systemd-timesyncd zstd xz-utils
-        lz4 bzip2 gzip iputils-ping procps ethtool xfsprogs btrfs-progs bcache-tools mdadm lvm2 thin-provisioning-tools
+        lz4 bzip2 gzip iputils-ping procps ethtool xfsprogs btrfs-progs bcache-tools smartmontools mdadm lvm2 thin-provisioning-tools
         ceph-common nbd-client open-iscsi systemd-zram-generator busybox-static rsync openssh-server incus-base
         apparmor apparmor-utils linux-image-arm64 linux-headers-arm64 firmware-misc-nonfree dpkg-dev
         dracut dracut-network i2c-tools zfsutils-linux zfs-dkms zfs-zed'''.split()
@@ -56,6 +56,7 @@ raise SystemExit(37)
         self.assertEqual(len(packages), len(set(packages)))
         hooks = '\n'.join(arg for arg in args if arg.startswith('--customize-hook='))
         self.assertIn('install -y --no-install-recommends raspi-firmware', hooks)
+        self.assertIn('ln -sf /dev/null "$1/etc/systemd/system/smartmontools.service"', hooks)
 
     def test_native_directory_and_original_source_suites(self):
         args = self.capture()
